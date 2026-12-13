@@ -46,6 +46,13 @@ import {
   updateUserProfileIdentity,
 } from './firebase/client';
 import { TRANSLATIONS, type TranslationDictionary } from './i18n/translations';
+import {
+  alignPreviewLyrics,
+  extractDirectAudioUrl,
+  fetchMusicLyrics,
+  isBackendApiUnavailable,
+  searchMusicTracks,
+} from './services/musicApi';
 import type {
   ActivityActionType,
   AdminAnnouncement,
@@ -248,20 +255,14 @@ function isOriginalSweaterWeather(t: SearchTrackItem): boolean {
 
 async function resolveRecommendedSweaterWeather(): Promise<Partial<CosmicTrack> | null> {
   try {
-    const [primaryResp, fallbackResp] = await Promise.all([
-      fetch('/api/music/search?q=Sweater%20Weather').catch(() => null),
-      fetch('/api/music/search?q=Sweater%20Weather%20The%20Neighbourhood').catch(() => null),
+    const [primaryList, fallbackList] = await Promise.all([
+      searchMusicTracks('Sweater Weather', 'en').catch(() => [] as SearchTrackItem[]),
+      searchMusicTracks('Sweater Weather The Neighbourhood', 'en').catch(
+        () => [] as SearchTrackItem[],
+      ),
     ]);
 
-    const combined: SearchTrackItem[] = [];
-    for (const resp of [primaryResp, fallbackResp]) {
-      if (resp?.ok) {
-        const data = (await resp.json()) as { tracks?: SearchTrackItem[] };
-        if (Array.isArray(data.tracks)) {
-          combined.push(...data.tracks);
-        }
-      }
-    }
+    const combined: SearchTrackItem[] = [...primaryList, ...fallbackList];
 
     const match =
       combined.find(
@@ -809,35 +810,19 @@ export default function App() {
     let cancelled = false;
     setSyncedLyrics([]);
 
-    const params = new URLSearchParams({
-      title: currentTrack.title,
-      artist:
-        currentTrack.source !== 'file' && currentTrack.artist
-          ? currentTrack.artist
-          : '',
-    });
-    if (roundedFullTrackDuration > 45) {
-      params.set('duration', String(roundedFullTrackDuration));
-    }
+    const artistName =
+      currentTrack.source !== 'file' && currentTrack.artist ? currentTrack.artist : '';
 
-    void fetch(`/api/music/lyrics?${params.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            syncedLines?: LyricLine[];
-            matchedDuration?: number | null;
-          } | null,
-        ) => {
-          if (cancelled || !data) return;
-          setSyncedLyrics(Array.isArray(data.syncedLines) ? data.syncedLines : []);
-          setMatchedLyricDuration(
-            typeof data.matchedDuration === 'number' && Number.isFinite(data.matchedDuration)
-              ? data.matchedDuration
-              : null,
-          );
-        },
-      )
+    void fetchMusicLyrics(
+      currentTrack.title,
+      artistName,
+      roundedFullTrackDuration > 45 ? roundedFullTrackDuration : undefined,
+    )
+      .then((data) => {
+        if (cancelled) return;
+        setSyncedLyrics(data.syncedLines);
+        setMatchedLyricDuration(data.matchedDuration);
+      })
       .catch(() => {
         // Lyrics are optional; ignore network failures silently
       });
@@ -886,32 +871,16 @@ export default function App() {
     setIsAligningLyrics(true);
     setLyricsAligned(false);
 
-    void fetch('/api/music/lyrics/align', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        streamUrl: currentTrack.url,
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        syncedLines: syncedLyrics,
-      }),
+    void alignPreviewLyrics({
+      streamUrl: currentTrack.url,
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      syncedLines: syncedLyrics,
     })
-      .then(async (res) => {
-        const data = (await res.json().catch(() => null)) as
-          | { aligned?: boolean; offsetSeconds?: number | null; error?: string }
-          | null;
-        return { ok: res.ok, data };
-      })
-      .then(({ ok, data }) => {
+      .then((res) => {
         if (cancelled) return;
-        if (
-          ok &&
-          data &&
-          data.aligned !== false &&
-          typeof data.offsetSeconds === 'number' &&
-          Number.isFinite(data.offsetSeconds)
-        ) {
-          setLyricOffset(data.offsetSeconds);
+        if (res.aligned && typeof res.offsetSeconds === 'number') {
+          setLyricOffset(res.offsetSeconds);
           setLyricsAligned(true);
         } else {
           setLyricsAligned(false);
@@ -1310,29 +1279,86 @@ export default function App() {
         return;
       }
 
-      const cleanName = [target.artist?.trim(), target.title.trim()]
-        .filter((part): part is string => Boolean(part) && part !== tRef.current.personalAudioFile && part !== tRef.current.externalLinkArtist)
-        .join(' - ')
-        .slice(0, 110) || 'SamoVibe-track';
+      const cleanName =
+        [target.artist?.trim(), target.title.trim()]
+          .filter(
+            (part): part is string =>
+              Boolean(part) &&
+              part !== tRef.current.personalAudioFile &&
+              part !== tRef.current.externalLinkArtist,
+          )
+          .join(' - ')
+          .replace(/[<>:"/\\|?*]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 110) || 'SamoVibe-track';
 
-      let href = rawUrl;
-      if (rawUrl.startsWith('/api/music/stream') || rawUrl.startsWith('/api/music/proxy-url')) {
-        const sep = rawUrl.includes('?') ? '&' : '?';
-        href = `${rawUrl}${sep}download=1&filename=${encodeURIComponent(cleanName)}`;
-      } else if (/^https?:\/\//i.test(rawUrl)) {
-        href = `/api/music/proxy-url?url=${encodeURIComponent(rawUrl)}&download=1&filename=${encodeURIComponent(cleanName)}`;
+      const triggerAnchor = (href: string, filename: string, revokeLater = false) => {
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = filename;
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        window.setTimeout(() => {
+          link.remove();
+          if (revokeLater) {
+            URL.revokeObjectURL(href);
+          }
+        }, 2500);
+      };
+
+      if (rawUrl.startsWith('blob:')) {
+        triggerAnchor(rawUrl, cleanName);
+        return;
       }
 
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = cleanName;
-      link.rel = 'noopener';
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      window.setTimeout(() => {
-        link.remove();
-      }, 1500);
+      const directUpstream = extractDirectAudioUrl(rawUrl) ?? (/^https?:\/\//i.test(rawUrl) ? rawUrl : null);
+
+      if (
+        !isBackendApiUnavailable() &&
+        (rawUrl.startsWith('/api/music/stream') || rawUrl.startsWith('/api/music/proxy-url'))
+      ) {
+        const sep = rawUrl.includes('?') ? '&' : '?';
+        triggerAnchor(`${rawUrl}${sep}download=1&filename=${encodeURIComponent(cleanName)}`, cleanName);
+        return;
+      }
+
+      if (directUpstream) {
+        void (async () => {
+          try {
+            const resp = await fetch(directUpstream);
+            if (!resp.ok) throw new Error('Direct download failed');
+            const blob = await resp.blob();
+            const mime = blob.type.toLowerCase();
+            const ext = mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac')
+              ? '.m4a'
+              : mime.includes('ogg')
+                ? '.ogg'
+                : mime.includes('wav')
+                  ? '.wav'
+                  : mime.includes('webm')
+                    ? '.webm'
+                    : '.mp3';
+            const fileNameWithExt = /\.[a-z0-9]{2,5}$/i.test(cleanName) ? cleanName : `${cleanName}${ext}`;
+            const blobUrl = URL.createObjectURL(blob);
+            triggerAnchor(blobUrl, fileNameWithExt, true);
+          } catch {
+            if (!isBackendApiUnavailable()) {
+              triggerAnchor(
+                `/api/music/proxy-url?url=${encodeURIComponent(directUpstream)}&download=1&filename=${encodeURIComponent(cleanName)}`,
+                cleanName,
+              );
+            } else {
+              triggerAnchor(directUpstream, cleanName);
+            }
+          }
+        })();
+        return;
+      }
+
+      triggerAnchor(rawUrl, cleanName);
     },
     [],
   );

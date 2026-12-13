@@ -1,4 +1,9 @@
 import { CosmicSynth } from './cosmicSynth';
+import {
+  extractDirectAudioUrl,
+  isBackendApiUnavailable,
+  markBackendApiUnavailable,
+} from '../services/musicApi';
 import type {
   AmbientSoundId,
   AudioAnalysisData,
@@ -114,6 +119,10 @@ export class CosmicAudioEngine {
 
   private mediaElement: HTMLAudioElement | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
+  private fallbackElement: HTMLAudioElement | null = null;
+  private usingFallbackElement = false;
+  private isAttemptingPlay = false;
+  private fallbackPhase = 0;
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private synth: CosmicSynth | null = null;
@@ -270,6 +279,9 @@ export class CosmicAudioEngine {
 
     if (this.mediaElement) {
       this.applyPlaybackRateToElement(this.mediaElement);
+    }
+    if (this.fallbackElement) {
+      this.applyPlaybackRateToElement(this.fallbackElement);
     }
 
     if (this.ambientGain) {
@@ -492,6 +504,17 @@ export class CosmicAudioEngine {
         0.08,
       );
     }
+    this.syncFallbackElementVolume();
+  }
+
+  private getActiveAudioElement(): HTMLAudioElement | null {
+    return this.usingFallbackElement ? this.fallbackElement : this.mediaElement;
+  }
+
+  private syncFallbackElementVolume(): void {
+    if (!this.fallbackElement) return;
+    this.fallbackElement.muted = this.muted;
+    this.fallbackElement.volume = Math.max(0, Math.min(1, this.volume * this.sleepGainScale));
   }
 
   private ensureMediaElement(): HTMLAudioElement {
@@ -503,7 +526,7 @@ export class CosmicAudioEngine {
       this.applyPlaybackRateToElement(audio);
 
       audio.addEventListener('loadedmetadata', () => {
-        if (this.activeMode === 'element') {
+        if (this.activeMode === 'element' && !this.usingFallbackElement) {
           this.callbacks.onTimeUpdate(
             audio.currentTime || 0,
             Number.isFinite(audio.duration) ? audio.duration : 0,
@@ -512,7 +535,7 @@ export class CosmicAudioEngine {
       });
 
       audio.addEventListener('timeupdate', () => {
-        if (this.activeMode === 'element') {
+        if (this.activeMode === 'element' && !this.usingFallbackElement) {
           this.callbacks.onTimeUpdate(
             audio.currentTime || 0,
             Number.isFinite(audio.duration) ? audio.duration : 0,
@@ -521,19 +544,26 @@ export class CosmicAudioEngine {
       });
 
       audio.addEventListener('ended', () => {
-        if (this.activeMode === 'element') {
+        if (this.activeMode === 'element' && !this.usingFallbackElement) {
           this.callbacks.onEnded();
         }
       });
 
       audio.addEventListener('playing', () => {
-        if (this.activeMode === 'element') {
+        if (this.activeMode === 'element' && !this.usingFallbackElement) {
           this.callbacks.onPlaying?.();
         }
       });
 
       audio.addEventListener('error', () => {
-        if (this.activeMode !== 'element' || !this.currentTrackUrl) return;
+        if (
+          this.isAttemptingPlay ||
+          this.activeMode !== 'element' ||
+          this.usingFallbackElement ||
+          !this.currentTrackUrl
+        ) {
+          return;
+        }
         const code = audio.error?.code;
         if (code === MediaError.MEDIA_ERR_ABORTED) return;
         this.callbacks.onError('file_playback');
@@ -550,6 +580,99 @@ export class CosmicAudioEngine {
     return this.mediaElement;
   }
 
+  private ensureFallbackElement(): HTMLAudioElement {
+    if (!this.fallbackElement) {
+      const audio = new Audio();
+      audio.preload = 'auto';
+      // Intentionally omit crossOrigin so non-CORS third-party streams still play reliably
+      this.applyPlaybackRateToElement(audio);
+      this.syncFallbackElementVolume();
+
+      audio.addEventListener('loadedmetadata', () => {
+        if (this.activeMode === 'element' && this.usingFallbackElement) {
+          this.callbacks.onTimeUpdate(
+            audio.currentTime || 0,
+            Number.isFinite(audio.duration) ? audio.duration : 0,
+          );
+        }
+      });
+
+      audio.addEventListener('timeupdate', () => {
+        if (this.activeMode === 'element' && this.usingFallbackElement) {
+          this.callbacks.onTimeUpdate(
+            audio.currentTime || 0,
+            Number.isFinite(audio.duration) ? audio.duration : 0,
+          );
+        }
+      });
+
+      audio.addEventListener('ended', () => {
+        if (this.activeMode === 'element' && this.usingFallbackElement) {
+          this.callbacks.onEnded();
+        }
+      });
+
+      audio.addEventListener('playing', () => {
+        if (this.activeMode === 'element' && this.usingFallbackElement) {
+          this.callbacks.onPlaying?.();
+        }
+      });
+
+      audio.addEventListener('error', () => {
+        if (
+          this.isAttemptingPlay ||
+          this.activeMode !== 'element' ||
+          !this.usingFallbackElement ||
+          !this.currentTrackUrl
+        ) {
+          return;
+        }
+        const code = audio.error?.code;
+        if (code === MediaError.MEDIA_ERR_ABORTED) return;
+        this.callbacks.onError('playback');
+      });
+
+      this.fallbackElement = audio;
+    }
+    this.syncFallbackElementVolume();
+    return this.fallbackElement;
+  }
+
+  private buildPlaybackCandidates(
+    rawUrl: string,
+  ): Array<{ url: string; useFallback: boolean }> {
+    const candidates: Array<{ url: string; useFallback: boolean }> = [];
+    const directUrl = extractDirectAudioUrl(rawUrl);
+
+    if (directUrl) {
+      if (isBackendApiUnavailable()) {
+        candidates.push({ url: directUrl, useFallback: false });
+        candidates.push({ url: directUrl, useFallback: true });
+        candidates.push({ url: rawUrl, useFallback: false });
+      } else {
+        candidates.push({ url: rawUrl, useFallback: false });
+        candidates.push({ url: directUrl, useFallback: false });
+        candidates.push({ url: directUrl, useFallback: true });
+      }
+      return candidates;
+    }
+
+    if (/^https?:\/\//i.test(rawUrl)) {
+      candidates.push({ url: rawUrl, useFallback: false });
+      if (!isBackendApiUnavailable()) {
+        candidates.push({
+          url: `/api/music/proxy-url?url=${encodeURIComponent(rawUrl)}`,
+          useFallback: false,
+        });
+      }
+      candidates.push({ url: rawUrl, useFallback: true });
+      return candidates;
+    }
+
+    candidates.push({ url: rawUrl, useFallback: false });
+    return candidates;
+  }
+
   public async playTrack(track: CosmicTrack, startOffset = 0): Promise<boolean> {
     const requestId = ++this.playRequestId;
     this.ensureContext();
@@ -558,9 +681,9 @@ export class CosmicAudioEngine {
 
     if (track.source === 'synth') {
       this.currentTrackUrl = null;
-      if (this.mediaElement) {
-        this.mediaElement.pause();
-      }
+      this.usingFallbackElement = false;
+      this.mediaElement?.pause();
+      this.fallbackElement?.pause();
       const preset: SynthPresetId = track.synthPreset ?? 'nebula-breath';
       this.currentSynthPreset = preset;
       this.activeMode = 'synth';
@@ -575,55 +698,48 @@ export class CosmicAudioEngine {
       return false;
     }
 
-    const audio = this.ensureMediaElement();
     this.activeMode = 'element';
+    const candidates = this.buildPlaybackCandidates(track.url);
+    this.isAttemptingPlay = true;
 
     try {
-      const isNewSource = this.currentTrackUrl !== track.url;
-      if (isNewSource) {
-        this.currentTrackUrl = track.url;
-        audio.src = track.url;
-      }
-      this.applyPlaybackRateToElement(audio);
-      if (startOffset > 0 && Number.isFinite(startOffset) && !isNewSource) {
-        audio.currentTime = startOffset;
-      }
-      await audio.play();
-      if (requestId !== this.playRequestId) {
-        return false;
-      }
-      if (startOffset > 0 && Number.isFinite(startOffset) && isNewSource) {
-        try {
-          audio.currentTime = startOffset;
-        } catch {
-          // Ignore seek errors before metadata is ready
+      for (const candidate of candidates) {
+        if (requestId !== this.playRequestId) {
+          return false;
         }
-      }
-      this.callbacks.onPlaying?.();
-      return true;
-    } catch (err) {
-      if (requestId !== this.playRequestId) {
-        return false;
-      }
-      const errName = err instanceof Error ? err.name : '';
-      if (errName === 'AbortError') {
-        return false;
-      }
-      // If a direct external http(s) URL fails due to CORS, automatically retry via server proxy
-      if (
-        /^https?:\/\//i.test(track.url) &&
-        this.currentTrackUrl === track.url
-      ) {
-        const proxied = `/api/music/proxy-url?url=${encodeURIComponent(track.url)}`;
+
+        const audio = candidate.useFallback
+          ? this.ensureFallbackElement()
+          : this.ensureMediaElement();
+
+        if (candidate.useFallback) {
+          this.mediaElement?.pause();
+        } else {
+          this.fallbackElement?.pause();
+        }
+
+        const switchingElement = this.usingFallbackElement !== candidate.useFallback;
+        const isNewSource = switchingElement || this.currentTrackUrl !== candidate.url;
+        this.usingFallbackElement = candidate.useFallback;
+
         try {
-          this.currentTrackUrl = proxied;
-          audio.src = proxied;
+          if (isNewSource) {
+            this.currentTrackUrl = candidate.url;
+            audio.src = candidate.url;
+          }
+          if (candidate.useFallback) {
+            this.syncFallbackElementVolume();
+          }
           this.applyPlaybackRateToElement(audio);
+          if (startOffset > 0 && Number.isFinite(startOffset) && !isNewSource) {
+            audio.currentTime = startOffset;
+          }
           await audio.play();
           if (requestId !== this.playRequestId) {
+            audio.pause();
             return false;
           }
-          if (startOffset > 0 && Number.isFinite(startOffset)) {
+          if (startOffset > 0 && Number.isFinite(startOffset) && isNewSource) {
             try {
               audio.currentTime = startOffset;
             } catch {
@@ -632,22 +748,48 @@ export class CosmicAudioEngine {
           }
           this.callbacks.onPlaying?.();
           return true;
-        } catch {
-          // Fall through to error callback below
+        } catch (err) {
+          if (requestId !== this.playRequestId) {
+            return false;
+          }
+          const errName = err instanceof Error ? err.name : '';
+          if (errName === 'AbortError') {
+            return false;
+          }
+          if (errName === 'NotAllowedError') {
+            this.callbacks.onError('playback');
+            return false;
+          }
+          if (
+            candidate.url.startsWith('/api/music/stream') ||
+            candidate.url.startsWith('/api/music/proxy-url')
+          ) {
+            markBackendApiUnavailable();
+          }
+          // Try next candidate automatically
         }
       }
+
       this.callbacks.onError(track.source === 'url' ? 'cors' : 'playback');
       return false;
+    } finally {
+      if (requestId === this.playRequestId) {
+        this.isAttemptingPlay = false;
+      }
     }
   }
 
   public async resume(): Promise<boolean> {
     const requestId = ++this.playRequestId;
     this.ensureContext();
-    if (this.activeMode === 'element' && this.mediaElement) {
+    const activeAudio = this.getActiveAudioElement();
+    if (this.activeMode === 'element' && activeAudio) {
       try {
-        this.applyPlaybackRateToElement(this.mediaElement);
-        await this.mediaElement.play();
+        if (this.usingFallbackElement) {
+          this.syncFallbackElementVolume();
+        }
+        this.applyPlaybackRateToElement(activeAudio);
+        await activeAudio.play();
         if (requestId === this.playRequestId) {
           this.callbacks.onPlaying?.();
           return true;
@@ -668,8 +810,10 @@ export class CosmicAudioEngine {
 
   public pause(): void {
     this.playRequestId += 1;
-    if (this.activeMode === 'element' && this.mediaElement) {
-      this.mediaElement.pause();
+    this.isAttemptingPlay = false;
+    if (this.activeMode === 'element') {
+      this.mediaElement?.pause();
+      this.fallbackElement?.pause();
     } else if (this.activeMode === 'synth' && this.synth) {
       this.synth.stop(false);
       this.stopSynthTimer();
@@ -677,11 +821,12 @@ export class CosmicAudioEngine {
   }
 
   public seek(seconds: number): void {
-    if (this.activeMode === 'element' && this.mediaElement) {
-      if (Number.isFinite(this.mediaElement.duration)) {
-        this.mediaElement.currentTime = Math.max(
+    const activeAudio = this.getActiveAudioElement();
+    if (this.activeMode === 'element' && activeAudio) {
+      if (Number.isFinite(activeAudio.duration)) {
+        activeAudio.currentTime = Math.max(
           0,
-          Math.min(seconds, this.mediaElement.duration),
+          Math.min(seconds, activeAudio.duration),
         );
       }
     } else if (this.activeMode === 'synth' && this.synth) {
@@ -692,9 +837,10 @@ export class CosmicAudioEngine {
   }
 
   public getCurrentPlaybackTime(): number | null {
-    if (this.activeMode === 'element' && this.mediaElement && !this.mediaElement.paused) {
-      return Number.isFinite(this.mediaElement.currentTime)
-        ? this.mediaElement.currentTime
+    const activeAudio = this.getActiveAudioElement();
+    if (this.activeMode === 'element' && activeAudio && !activeAudio.paused) {
+      return Number.isFinite(activeAudio.currentTime)
+        ? activeAudio.currentTime
         : null;
     }
     return null;
@@ -782,6 +928,7 @@ export class CosmicAudioEngine {
         0.04,
       );
     }
+    this.syncFallbackElementVolume();
   }
 
   public setMuted(muted: boolean): void {
@@ -793,12 +940,47 @@ export class CosmicAudioEngine {
         0.04,
       );
     }
+    this.syncFallbackElementVolume();
   }
 
   public sampleAnalysis(delta: number, isPlayingOrMic: boolean): AudioAnalysisData {
     const smoothRate = 1 - Math.exp(-14 * Math.min(delta, 0.1));
     const beatDecay = Math.exp(-6.5 * Math.min(delta, 0.1));
     const anyAudioActive = isPlayingOrMic || this.activeAmbientMode !== 'off';
+
+    if (
+      this.activeMode === 'element' &&
+      this.usingFallbackElement &&
+      isPlayingOrMic &&
+      this.fallbackElement &&
+      !this.fallbackElement.paused
+    ) {
+      // Smooth synthetic cosmic reactivity when playing a non-CORS fallback stream
+      this.fallbackPhase += Math.min(delta, 0.1);
+      const t = this.fallbackPhase;
+      const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * 6.2), 2);
+      const rawBass = 0.28 + 0.24 * pulse;
+      const rawLowMid = 0.24 + 0.16 * (0.5 + 0.5 * Math.sin(t * 3.7 + 1.1));
+      const rawMid = 0.2 + 0.14 * (0.5 + 0.5 * Math.sin(t * 5.1 + 2.3));
+      const rawTreble = 0.15 + 0.12 * (0.5 + 0.5 * Math.sin(t * 8.4 + 0.6));
+
+      this.analysis.bass += (rawBass - this.analysis.bass) * smoothRate;
+      this.analysis.lowMid += (rawLowMid - this.analysis.lowMid) * smoothRate;
+      this.analysis.mid += (rawMid - this.analysis.mid) * smoothRate;
+      this.analysis.treble += (rawTreble - this.analysis.treble) * smoothRate;
+      this.analysis.energy =
+        this.analysis.bass * 0.45 +
+        this.analysis.lowMid * 0.25 +
+        this.analysis.mid * 0.2 +
+        this.analysis.treble * 0.1;
+      this.analysis.beat = pulse > 0.88 ? Math.min(1, this.analysis.beat + 0.22) : this.analysis.beat * beatDecay;
+      for (let i = 0; i < BIN_COUNT; i++) {
+        const wave = 0.14 + 0.22 * (0.5 + 0.5 * Math.sin(t * 4.5 + i * 0.24)) * (1 - i / (BIN_COUNT * 1.35));
+        this.smoothedBins[i] += (wave - this.smoothedBins[i]) * smoothRate;
+      }
+      this.analysis.isActive = true;
+      return this.analysis;
+    }
 
     if (!this.analyser || !anyAudioActive || (this.activeMode === 'none' && this.activeAmbientMode === 'off')) {
       this.analysis.bass *= Math.exp(-4 * delta);
@@ -885,6 +1067,10 @@ export class CosmicAudioEngine {
     if (this.mediaElement) {
       this.mediaElement.pause();
       this.mediaElement.src = '';
+    }
+    if (this.fallbackElement) {
+      this.fallbackElement.pause();
+      this.fallbackElement.src = '';
     }
     this.synth?.dispose();
     if (this.ctx && this.ctx.state !== 'closed') {

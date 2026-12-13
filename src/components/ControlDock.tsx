@@ -60,6 +60,7 @@ import {
   type UserPlaylist,
   type UserProfile,
 } from '../types/universe';
+import { searchMusicTracks } from '../services/musicApi';
 import { RoomChatBox } from './RoomChatBox';
 
 interface ControlDockProps {
@@ -383,14 +384,7 @@ export function ControlDock({
     setSearchOpen(true);
 
     try {
-      const resp = await fetch(
-        `/api/music/search?q=${encodeURIComponent(q)}&lang=${encodeURIComponent(language)}`,
-      );
-      if (!resp.ok) {
-        throw new Error('Search failed');
-      }
-      const data = (await resp.json()) as { tracks?: SearchTrackItem[] };
-      const list = Array.isArray(data.tracks) ? data.tracks : [];
+      const list = await searchMusicTracks(q, language);
       setSearchResults(list);
       if (list.length === 0) {
         setSearchError(t.searchNoResults);
