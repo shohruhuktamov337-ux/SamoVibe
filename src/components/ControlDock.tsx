@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   FolderPlus,
   Heart,
   Link2,
@@ -34,6 +35,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   User,
   Users,
   Volume2,
@@ -135,6 +137,7 @@ interface ControlDockProps {
   onToggleMic: () => void;
   onUploadFiles: (files: FileList) => void;
   onAddUrlTrack: (url: string, title: string) => void;
+  onDownloadTrack: (target: { title: string; artist?: string; url?: string }) => void;
   onChangeCameraView: (view: CameraViewId) => void;
   onChangePalette: (palette: CosmicPaletteId) => void;
   onToggleAutoPalette: () => void;
@@ -249,6 +252,7 @@ export function ControlDock({
   onToggleMic,
   onUploadFiles,
   onAddUrlTrack,
+  onDownloadTrack,
   onChangeCameraView,
   onChangePalette,
   onToggleAutoPalette,
@@ -429,7 +433,7 @@ export function ControlDock({
       <input
         ref={fileInputRef}
         type="file"
-        accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus"
+        accept="audio/*,video/*,.mp3,.wav,.flac,.ogg,.oga,.m4a,.m4b,.aac,.opus,.webm,.mp4,.mov,.3gp,.amr,.wma,.aiff,.aif,.mpeg,.mpga,.caf"
         multiple
         onChange={handleFileChange}
         className="hidden"
@@ -701,31 +705,50 @@ export function ControlDock({
               ) : (
                 <div className="cosmic-scroll mt-1.5 max-h-72 overflow-y-auto space-y-1 pr-1">
                   {searchResults.map((item) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onPlaySearchResult(item);
-                        setSearchOpen(false);
-                        setSearchExpanded(false);
-                      }}
-                      className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/10 cursor-pointer"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-white/10"
                     >
-                      <TrackThumbnail src={item.artwork} alt={item.title} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-white">
-                          {item.title}
-                        </p>
-                        <p className="truncate text-xs text-slate-400">
-                          {item.artist}
-                          <span aria-hidden="true"> · </span>
-                          <span>{item.isFullTrack ? t.fullTrackBadge : t.previewBadge}</span>
-                        </p>
-                      </div>
-                      <span className="font-mono-tabular text-xs text-slate-400 shrink-0">
-                        {item.duration > 0 ? formatTime(item.duration) : '--:--'}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onPlaySearchResult(item);
+                          setSearchOpen(false);
+                          setSearchExpanded(false);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                      >
+                        <TrackThumbnail src={item.artwork} alt={item.title} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-white">
+                            {item.title}
+                          </p>
+                          <p className="truncate text-xs text-slate-400">
+                            {item.artist}
+                            <span aria-hidden="true"> · </span>
+                            <span>{item.isFullTrack ? t.fullTrackBadge : t.previewBadge}</span>
+                          </p>
+                        </div>
+                        <span className="font-mono-tabular text-xs text-slate-400 shrink-0">
+                          {item.duration > 0 ? formatTime(item.duration) : '--:--'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDownloadTrack({
+                            title: item.title,
+                            artist: item.artist,
+                            url: item.streamUrl,
+                          })
+                        }
+                        title={t.downloadTrackTitle}
+                        aria-label={`${item.title} — ${t.downloadTrackAria}`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
@@ -1133,6 +1156,17 @@ export function ControlDock({
                           <span className="font-mono-tabular text-[11px] text-slate-400">
                             {track.duration > 0 ? formatTime(track.duration) : '--:--'}
                           </span>
+                          {track.url && (
+                            <button
+                              type="button"
+                              onClick={() => onDownloadTrack(track)}
+                              title={t.downloadTrackTitle}
+                              aria-label={`${track.title} — ${t.downloadTrackAria}`}
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onToggleFavorite(track)}
@@ -1196,6 +1230,17 @@ export function ControlDock({
                           <span className="font-mono-tabular text-[11px] text-slate-400">
                             {track.duration > 0 ? formatTime(track.duration) : '--:--'}
                           </span>
+                          {track.url && (
+                            <button
+                              type="button"
+                              onClick={() => onDownloadTrack(track)}
+                              title={t.downloadTrackTitle}
+                              aria-label={`${track.title} — ${t.downloadTrackAria}`}
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onToggleFavorite(track)}
@@ -1328,6 +1373,26 @@ export function ControlDock({
             </div>
 
             <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label={t.uploadFileAria}
+                title={t.uploadFileTitle}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" />
+              </button>
+              {currentTrack && !isMicActive && currentTrack.url && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadTrack(currentTrack)}
+                  aria-label={t.downloadTrackAria}
+                  title={t.downloadTrackTitle}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+              )}
               {currentTrack && !isMicActive && (
                 <button
                   type="button"

@@ -62,6 +62,8 @@ export interface TranslationDictionary {
   repeatAria: string;
   uploadFileTitle: string;
   uploadFileAria: string;
+  downloadTrackTitle: string;
+  downloadTrackAria: string;
   micTitle: string;
   micAria: string;
   muteAria: string;
@@ -312,8 +314,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     playAria: 'Ijro etish',
     pauseAria: "To'xtatish",
     repeatAria: 'Takrorlash',
-    uploadFileTitle: 'Qurilmadan audio fayl yuklash',
+    uploadFileTitle: "Qurilmadan qo'shiq / audio fayl yuklash",
     uploadFileAria: 'Fayl yuklash',
+    downloadTrackTitle: "Qo'shiqni yuklab olish",
+    downloadTrackAria: "Qo'shiqni yuklab olish",
     micTitle: 'Mikrofon orqali jonli ovoz',
     micAria: 'Mikrofon',
     muteAria: "Ovozni o'chirish",
@@ -432,7 +436,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
 
     errorLoadRecommended: "Tavsiya etilgan qo'shiq yuklanmadi. Qidiruv orqali boshqa qo'shiq tanlang.",
-    errorInvalidAudioFile: 'Iltimos, audio fayl tanlang (MP3, WAV, FLAC, OGG, M4A).',
+    errorInvalidAudioFile: "Iltimos, audio yoki video-audio fayl tanlang (MP3, WAV, M4A, MP4, OGG, FLAC).",
     errorAudioSourceMissing: 'Audio manbasi topilmadi.',
     errorAudioPlayback: "Qo'shiqni ijro etishda xatolik yuz berdi.",
     errorAudioFilePlayback: "Ushbu audio faylni ijro etib bo'lmadi. Boshqa fayl yoki havolani sinab ko'ring.",
@@ -604,8 +608,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     playAria: 'Воспроизвести',
     pauseAria: 'Пауза',
     repeatAria: 'Повтор',
-    uploadFileTitle: 'Загрузить аудиофайл с устройства',
+    uploadFileTitle: 'Загрузить песню / аудиофайл с устройства',
     uploadFileAria: 'Загрузить файл',
+    downloadTrackTitle: 'Скачать песню',
+    downloadTrackAria: 'Скачать песню',
     micTitle: 'Живой звук с микрофона',
     micAria: 'Микрофон',
     muteAria: 'Выключить звук',
@@ -724,7 +730,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
 
     errorLoadRecommended: 'Не удалось загрузить рекомендованный трек. Выберите другой через поиск.',
-    errorInvalidAudioFile: 'Пожалуйста, выберите аудиофайл (MP3, WAV, FLAC, OGG, M4A).',
+    errorInvalidAudioFile: 'Пожалуйста, выберите аудио- или видеофайл (MP3, WAV, M4A, MP4, OGG, FLAC).',
     errorAudioSourceMissing: 'Источник аудио не найден.',
     errorAudioPlayback: 'Ошибка при воспроизведении трека.',
     errorAudioFilePlayback: 'Не удалось воспроизвести этот файл. Попробуйте другой.',
@@ -896,8 +902,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     playAria: 'Play',
     pauseAria: 'Pause',
     repeatAria: 'Repeat',
-    uploadFileTitle: 'Upload audio file from device',
+    uploadFileTitle: 'Upload song / audio file from device',
     uploadFileAria: 'Upload file',
+    downloadTrackTitle: 'Download song',
+    downloadTrackAria: 'Download song',
     micTitle: 'Live microphone input',
     micAria: 'Microphone',
     muteAria: 'Mute',
@@ -1016,7 +1024,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
 
     errorLoadRecommended: 'Could not load recommended song. Please search for another track.',
-    errorInvalidAudioFile: 'Please select an audio file (MP3, WAV, FLAC, OGG, M4A).',
+    errorInvalidAudioFile: 'Please select an audio or video-audio file (MP3, WAV, M4A, MP4, OGG, FLAC).',
     errorAudioSourceMissing: 'Audio source not found.',
     errorAudioPlayback: 'Error playing this track.',
     errorAudioFilePlayback: 'Could not play this audio file. Try another file or link.',

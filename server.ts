@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import express, { type Request, type Response } from 'express';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -44,29 +46,62 @@ const ALLOWED_STREAM_HOST_PATTERNS = [
   /\.creatornode\./i,
 ];
 
+function isPrivateIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true; // ULA
+    if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+      return true; // Link-local
+    }
+    return false;
+  }
+  return true;
+}
+
 function isPrivateOrLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase();
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (
+    !h ||
     h === 'localhost' ||
-    h === '127.0.0.1' ||
-    h === '::1' ||
-    h === '0.0.0.0' ||
+    h === 'metadata.google.internal' ||
     h.endsWith('.local') ||
-    h.endsWith('.internal')
+    h.endsWith('.internal') ||
+    h.endsWith('.localhost')
   ) {
     return true;
   }
-  // Block private IPv4 literals
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+  if (net.isIP(h)) {
+    return isPrivateIpAddress(h);
   }
   return false;
+}
+
+async function isSafePublicHostname(hostname: string): Promise<boolean> {
+  if (isPrivateOrLocalHostname(hostname)) return false;
+  const h = hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(h)) {
+    return !isPrivateIpAddress(h);
+  }
+  try {
+    const records = await dns.lookup(h, { all: true });
+    if (!records.length) return false;
+    return records.every((rec) => !isPrivateIpAddress(rec.address));
+  } catch {
+    return false;
+  }
 }
 
 function isAllowedAudioStreamUrl(rawUrl: string): URL | null {
@@ -82,6 +117,71 @@ function isAllowedAudioStreamUrl(rawUrl: string): URL | null {
   } catch {
     return null;
   }
+}
+
+function normalizeExternalAudioUrl(rawUrl: string): URL | null {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 2000) return null;
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (isPrivateOrLocalHostname(parsed.hostname)) return null;
+
+    // Auto-convert Google Drive share links to direct download URLs
+    if (/^(www\.)?drive\.google\.com$/i.test(parsed.hostname)) {
+      const fileMatch = /\/file\/d\/([a-zA-Z0-9_-]+)/.exec(parsed.pathname);
+      const id = fileMatch?.[1] || parsed.searchParams.get('id');
+      if (id) {
+        return new URL(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`);
+      }
+    }
+
+    // Auto-convert Dropbox share links to direct stream/download
+    if (/^(www\.)?dropbox\.com$/i.test(parsed.hostname)) {
+      parsed.searchParams.set('dl', '1');
+      return parsed;
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function inferAudioExtension(contentType: string, urlPath: string): string {
+  const ct = contentType.split(';')[0].trim().toLowerCase();
+  if (ct === 'audio/mpeg' || ct === 'audio/mp3') return 'mp3';
+  if (ct === 'audio/mp4' || ct === 'audio/m4a' || ct === 'audio/x-m4a') return 'm4a';
+  if (ct === 'video/mp4') return 'm4a';
+  if (ct === 'audio/wav' || ct === 'audio/x-wav' || ct === 'audio/wave') return 'wav';
+  if (ct === 'audio/ogg' || ct === 'application/ogg') return 'ogg';
+  if (ct === 'audio/flac' || ct === 'audio/x-flac') return 'flac';
+  if (ct === 'audio/webm' || ct === 'video/webm') return 'webm';
+  if (ct === 'audio/aac' || ct === 'audio/x-aac') return 'aac';
+  if (ct === 'audio/opus') return 'opus';
+  const extMatch = /\.([a-z0-9]{2,5})$/i.exec(urlPath);
+  if (extMatch) {
+    const ext = extMatch[1].toLowerCase();
+    if (['mp3', 'm4a', 'wav', 'ogg', 'flac', 'webm', 'aac', 'opus', 'mp4'].includes(ext)) {
+      return ext === 'mp4' ? 'm4a' : ext;
+    }
+  }
+  return 'mp3';
+}
+
+function buildContentDisposition(rawName: string, ext: string): string {
+  const stripped = rawName
+    .replace(/[\r\n"\\]/g, ' ')
+    .replace(/[<>:/|?*]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const base = stripped.replace(/\.(mp3|m4a|wav|ogg|flac|webm|aac|opus|mp4)$/i, '') || 'SamoVibe-track';
+  const asciiFallback = base.replace(/[^\x20-\x7E]/g, '_').replace(/_+/g, '_').trim() || 'SamoVibe-track';
+  const fullName = `${base}.${ext}`;
+  const asciiName = `${asciiFallback}.${ext}`;
+  return `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fullName)}`;
 }
 
 let cachedAudiusHost: string | null = null;
@@ -1059,22 +1159,29 @@ async function startServer() {
     }
   });
 
-  app.get('/api/music/stream', async (req: Request, res: Response) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const parsed = isAllowedAudioStreamUrl(rawUrl);
-    if (!parsed) {
-      res.status(400).json({ error: "Audio manbasi ruxsat etilmagan." });
+  async function handleProxiedAudioRequest(
+    req: Request,
+    res: Response,
+    parsed: URL,
+    allowBroadMedia: boolean,
+  ): Promise<void> {
+    const isSafeInitial = await isSafePublicHostname(parsed.hostname);
+    if (!isSafeInitial) {
+      res.status(403).json({ error: "Audio manbasi ruxsat etilmagan." });
       return;
     }
 
     const upstreamController = new AbortController();
-    const connectTimer = setTimeout(() => upstreamController.abort(), 15000);
+    const connectTimer = setTimeout(() => upstreamController.abort(), 18000);
+    const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+    const requestedFilename =
+      typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
 
     try {
       const headers: Record<string, string> = {
-        'User-Agent': 'KoinotSadosi/1.0',
+        'User-Agent': 'SamoVibe/1.0 (AudioStream)',
       };
-      if (typeof req.headers.range === 'string') {
+      if (!wantsDownload && typeof req.headers.range === 'string') {
         headers.Range = req.headers.range;
       }
 
@@ -1090,29 +1197,52 @@ async function startServer() {
         return;
       }
 
-      // Verify final redirected destination isn't internal
-      if (upstream.url) {
-        const finalUrl = new URL(upstream.url);
-        if (isPrivateOrLocalHostname(finalUrl.hostname)) {
-          res.status(403).end();
-          return;
-        }
+      // Verify final redirected destination resolves strictly to a public IP
+      const finalUrl = upstream.url ? new URL(upstream.url) : parsed;
+      if (finalUrl.protocol !== 'https:' && finalUrl.protocol !== 'http:') {
+        res.status(403).end();
+        return;
+      }
+      const isSafeFinal = await isSafePublicHostname(finalUrl.hostname);
+      if (!isSafeFinal) {
+        res.status(403).end();
+        return;
       }
 
-      const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
-      if (
-        !contentType.startsWith('audio/') &&
-        !contentType.includes('octet-stream') &&
-        !contentType.includes('mp4')
-      ) {
+      const rawContentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const baseContentType = rawContentType.split(';')[0].trim();
+      const hasAudioExtension = /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|webm|mp4|mov|3gp|mpeg|mpga|aiff|caf)$/i.test(
+        finalUrl.pathname,
+      );
+      const isValidMedia =
+        baseContentType.startsWith('audio/') ||
+        baseContentType.includes('octet-stream') ||
+        baseContentType === 'application/ogg' ||
+        baseContentType === 'video/mp4' ||
+        baseContentType === 'video/webm' ||
+        baseContentType === 'video/ogg' ||
+        baseContentType === 'video/quicktime' ||
+        (allowBroadMedia && (!baseContentType || hasAudioExtension));
+
+      if (!isValidMedia) {
         res.status(415).json({ error: "Noto'g'ri audio formati." });
         return;
       }
 
+      const finalContentType =
+        baseContentType && !baseContentType.includes('octet-stream')
+          ? rawContentType
+          : detectAudioMimeType(baseContentType, finalUrl.pathname);
+
       res.status(upstream.status);
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Type', finalContentType);
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Cache-Control', wantsDownload ? 'no-store' : 'public, max-age=3600');
+
+      if (wantsDownload) {
+        const ext = inferAudioExtension(finalContentType, finalUrl.pathname);
+        res.setHeader('Content-Disposition', buildContentDisposition(requestedFilename, ext));
+      }
 
       const contentLength = upstream.headers.get('content-length');
       if (contentLength) res.setHeader('Content-Length', contentLength);
@@ -1144,6 +1274,26 @@ async function startServer() {
         res.status(502).json({ error: "Audio oqimini yuklab bo'lmadi." });
       }
     }
+  }
+
+  app.get('/api/music/stream', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const parsed = isAllowedAudioStreamUrl(rawUrl);
+    if (!parsed) {
+      res.status(400).json({ error: "Audio manbasi ruxsat etilmagan." });
+      return;
+    }
+    await handleProxiedAudioRequest(req, res, parsed, false);
+  });
+
+  app.get('/api/music/proxy-url', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const parsed = normalizeExternalAudioUrl(rawUrl);
+    if (!parsed) {
+      res.status(400).json({ error: "Audio havolasi noto'g'ri yoki ruxsat etilmagan." });
+      return;
+    }
+    await handleProxiedAudioRequest(req, res, parsed, true);
   });
 
   if (process.env.NODE_ENV !== 'production') {

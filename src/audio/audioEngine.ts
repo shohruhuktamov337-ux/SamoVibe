@@ -502,6 +502,15 @@ export class CosmicAudioEngine {
       audio.crossOrigin = 'anonymous';
       this.applyPlaybackRateToElement(audio);
 
+      audio.addEventListener('loadedmetadata', () => {
+        if (this.activeMode === 'element') {
+          this.callbacks.onTimeUpdate(
+            audio.currentTime || 0,
+            Number.isFinite(audio.duration) ? audio.duration : 0,
+          );
+        }
+      });
+
       audio.addEventListener('timeupdate', () => {
         if (this.activeMode === 'element') {
           this.callbacks.onTimeUpdate(
@@ -599,6 +608,33 @@ export class CosmicAudioEngine {
       const errName = err instanceof Error ? err.name : '';
       if (errName === 'AbortError') {
         return false;
+      }
+      // If a direct external http(s) URL fails due to CORS, automatically retry via server proxy
+      if (
+        /^https?:\/\//i.test(track.url) &&
+        this.currentTrackUrl === track.url
+      ) {
+        const proxied = `/api/music/proxy-url?url=${encodeURIComponent(track.url)}`;
+        try {
+          this.currentTrackUrl = proxied;
+          audio.src = proxied;
+          this.applyPlaybackRateToElement(audio);
+          await audio.play();
+          if (requestId !== this.playRequestId) {
+            return false;
+          }
+          if (startOffset > 0 && Number.isFinite(startOffset)) {
+            try {
+              audio.currentTime = startOffset;
+            } catch {
+              // Ignore seek errors before metadata is ready
+            }
+          }
+          this.callbacks.onPlaying?.();
+          return true;
+        } catch {
+          // Fall through to error callback below
+        }
       }
       this.callbacks.onError(track.source === 'url' ? 'cors' : 'playback');
       return false;

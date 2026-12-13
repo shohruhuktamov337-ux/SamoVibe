@@ -1228,17 +1228,26 @@ export default function App() {
 
   const handleUploadFiles = useCallback(
     (fileList: FileList) => {
-      const audioFiles = Array.from(fileList).filter(
-        (f) =>
-          f.type.startsWith('audio/') ||
-          /\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(f.name),
-      );
-      if (audioFiles.length === 0) {
+      const NON_MEDIA_MIME_RE =
+        /^(image|text|font)\/|application\/(pdf|json|zip|x-rar|x-7z|gzip|xml|javascript|msword|vnd\.)/i;
+      const NON_MEDIA_EXT_RE =
+        /\.(png|jpe?g|gif|webp|svg|bmp|ico|pdf|txt|json|csv|xml|html?|css|js|ts|zip|rar|7z|docx?|xlsx?|pptx?|apk|exe)$/i;
+      const MEDIA_EXT_RE =
+        /\.(mp3|wav|flac|ogg|oga|m4a|m4b|aac|opus|webm|mp4|mov|m4v|3gp|amr|wma|aiff|aif|mpeg|mpga|caf)$/i;
+
+      const mediaFiles = Array.from(fileList).filter((f) => {
+        if (f.type.startsWith('audio/') || f.type.startsWith('video/')) return true;
+        if (MEDIA_EXT_RE.test(f.name)) return true;
+        if (NON_MEDIA_MIME_RE.test(f.type) || NON_MEDIA_EXT_RE.test(f.name)) return false;
+        // Accept mobile/Telegram files whose MIME type is empty or generic octet-stream
+        return f.type === '' || f.type === 'application/octet-stream';
+      });
+      if (mediaFiles.length === 0) {
         setErrorMessage(tRef.current.errorInvalidAudioFile);
         return;
       }
 
-      const newTracks: CosmicTrack[] = audioFiles.map((file, index) => {
+      const newTracks: CosmicTrack[] = mediaFiles.map((file, index) => {
         const url = URL.createObjectURL(file);
         objectUrlsRef.current.push(url);
         return {
@@ -1258,19 +1267,74 @@ export default function App() {
   );
 
   const handleAddUrlTrack = useCallback(
-    (url: string, title: string) => {
+    (rawUrl: string, title: string) => {
+      const trimmed = rawUrl.trim();
+      if (!trimmed) return;
+      const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      let derivedTitle = title.trim();
+      try {
+        const parsed = new URL(withProto);
+        if (!derivedTitle) {
+          const lastSeg = decodeURIComponent(
+            parsed.pathname.split('/').filter(Boolean).pop() || '',
+          );
+          if (lastSeg) {
+            derivedTitle = cleanTrackTitle(lastSeg, tRef.current.unknownSong);
+          }
+        }
+      } catch {
+        setErrorMessage(tRef.current.errorAudioCors);
+        return;
+      }
+
+      const proxiedUrl = `/api/music/proxy-url?url=${encodeURIComponent(withProto)}`;
       const newTrack: CosmicTrack = {
         id: `url-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        title: title || tRef.current.unknownSong,
+        title: derivedTitle || tRef.current.unknownSong,
         artist: tRef.current.externalLinkArtist,
         source: 'url',
         duration: 0,
-        url,
+        url: proxiedUrl,
       };
       setTracks((prev) => [newTrack, ...prev]);
       void playSpecificTrack(newTrack);
     },
     [playSpecificTrack],
+  );
+
+  const handleDownloadTrack = useCallback(
+    (target: { title: string; artist?: string; url?: string }) => {
+      const rawUrl = target.url?.trim();
+      if (!rawUrl) {
+        setErrorMessage(tRef.current.errorAudioSourceMissing);
+        return;
+      }
+
+      const cleanName = [target.artist?.trim(), target.title.trim()]
+        .filter((part): part is string => Boolean(part) && part !== tRef.current.personalAudioFile && part !== tRef.current.externalLinkArtist)
+        .join(' - ')
+        .slice(0, 110) || 'SamoVibe-track';
+
+      let href = rawUrl;
+      if (rawUrl.startsWith('/api/music/stream') || rawUrl.startsWith('/api/music/proxy-url')) {
+        const sep = rawUrl.includes('?') ? '&' : '?';
+        href = `${rawUrl}${sep}download=1&filename=${encodeURIComponent(cleanName)}`;
+      } else if (/^https?:\/\//i.test(rawUrl)) {
+        href = `/api/music/proxy-url?url=${encodeURIComponent(rawUrl)}&download=1&filename=${encodeURIComponent(cleanName)}`;
+      }
+
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = cleanName;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(() => {
+        link.remove();
+      }, 1500);
+    },
+    [],
   );
 
   const handleToggleMic = useCallback(async () => {
@@ -2218,6 +2282,7 @@ export default function App() {
         onToggleMic={() => void handleToggleMic()}
         onUploadFiles={handleUploadFiles}
         onAddUrlTrack={handleAddUrlTrack}
+        onDownloadTrack={handleDownloadTrack}
         onChangeCameraView={handleChangeCameraView}
         onChangePalette={handleManualPaletteChange}
         onToggleAutoPalette={() => setAutoPalette((v) => !v)}
