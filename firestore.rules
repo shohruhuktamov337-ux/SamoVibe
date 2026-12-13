@@ -1,0 +1,418 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStealthAccount() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'shohruhuktamov337@gmail.com';
+    }
+
+    function isStealthObserver() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'nigina04072012@gmail.com';
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email in [
+            'shohruhuktamov337@gmail.com',
+            'nigina04072012@gmail.com'
+          ]
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // --- Collection 1: Locked Admin Registry ---
+    match /admins/{adminId} {
+      allow get: if isAdmin() && isValidId(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // --- Collection 2: Personal User Profiles & Live Activity ---
+    match /users/{userId} {
+      function isValidUserProfile(d) {
+        return d.keys().hasOnly([
+          'uid', 'email', 'displayName', 'language', 'avatarAccent', 'photoUrl',
+          'paletteId', 'cameraView', 'autoPalette', 'lyricsEnabled', 'volume',
+          'activityStatus', 'currentTrackTitle', 'currentTrackArtist', 'lastAction',
+          'favoritesCount', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && d.uid == userId
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60
+        && d.language in ['uz', 'ru', 'en']
+        && d.avatarAccent in ['somoni', 'oltin', 'aurora', 'alvon']
+        && (!('photoUrl' in d) || (d.photoUrl is string && d.photoUrl.size() <= 500))
+        && (!('email' in d) || (d.email is string && d.email.size() <= 160))
+        && d.paletteId in ['somoni', 'oltin', 'aurora', 'alvon']
+        && d.cameraView in ['galaxy', 'planet', 'core', 'voyage']
+        && d.autoPalette is bool
+        && d.lyricsEnabled is bool
+        && d.volume is number && d.volume >= 0.0 && d.volume <= 1.0
+        && (!('activityStatus' in d) || d.activityStatus in ['listening', 'mic', 'idle'])
+        && (!('currentTrackTitle' in d) || (d.currentTrackTitle is string && d.currentTrackTitle.size() <= 160))
+        && (!('currentTrackArtist' in d) || (d.currentTrackArtist is string && d.currentTrackArtist.size() <= 120))
+        && (!('lastAction' in d) || (d.lastAction is string && d.lastAction.size() <= 160))
+        && (!('favoritesCount' in d) || (d.favoritesCount is number && d.favoritesCount >= 0 && d.favoritesCount <= 500))
+        && (!('lastActiveAt' in d) || d.lastActiveAt is timestamp)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+      }
+
+      // Stealth account profile is visible to itself and strictly ONLY to nigina04072012@gmail.com
+      allow get: if isValidId(userId) && (
+        (request.auth != null && request.auth.uid == userId)
+        || isStealthObserver()
+        || (isAdmin() && (!('email' in resource.data) || resource.data.email != 'shohruhuktamov337@gmail.com'))
+      );
+      allow list: if isStealthObserver()
+        || (isAdmin() && resource.data.email != 'shohruhuktamov337@gmail.com');
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && (!('email' in request.resource.data) || request.resource.data.email == request.auth.token.email)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt == request.time);
+
+      allow update: if isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt == request.time || ('lastActiveAt' in resource.data && request.resource.data.lastActiveAt == resource.data.lastActiveAt))
+        && (
+          isStealthObserver()
+          || (isAdmin() && (!('email' in resource.data) || resource.data.email != 'shohruhuktamov337@gmail.com'))
+          || (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid == userId
+            && (!('email' in request.resource.data) || request.resource.data.email == request.auth.token.email)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'language', 'avatarAccent', 'photoUrl', 'email',
+              'paletteId', 'cameraView', 'autoPalette', 'lyricsEnabled', 'volume',
+              'activityStatus', 'currentTrackTitle', 'currentTrackArtist',
+              'lastAction', 'favoritesCount', 'lastActiveAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && (
+        (request.auth != null && request.auth.token.email_verified == true && request.auth.uid == userId)
+        || isStealthObserver()
+        || (isAdmin() && (!('email' in resource.data) || resource.data.email != 'shohruhuktamov337@gmail.com'))
+      );
+    }
+
+    // --- Collection 3: User's Saved Favorite Tracks (Master Gate Enforced) ---
+    match /users/{userId}/favorites/{favoriteId} {
+      function isParentNonStealth() {
+        return get(/databases/$(database)/documents/users/$(userId)).data.email != 'shohruhuktamov337@gmail.com';
+      }
+
+      allow read: if (
+          request.auth != null
+          && request.auth.uid == userId
+          && resource.data.ownerId == userId
+          && exists(/databases/$(database)/documents/users/$(userId))
+        ) || isStealthObserver()
+        || (isAdmin() && isParentNonStealth());
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(favoriteId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'createdAt'
+        ])
+        && request.resource.data.id == favoriteId
+        && request.resource.data.ownerId == userId
+        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
+        && request.resource.data.artist is string && request.resource.data.artist.size() >= 1 && request.resource.data.artist.size() <= 120
+        && request.resource.data.duration is number && request.resource.data.duration >= 0 && request.resource.data.duration <= 36000
+        && request.resource.data.url is string && request.resource.data.url.size() >= 1 && request.resource.data.url.size() <= 1000
+        && (!('artwork' in request.resource.data) || (request.resource.data.artwork is string && request.resource.data.artwork.size() <= 1000))
+        && request.resource.data.source in ['search', 'url']
+        && request.resource.data.isFullTrack is bool
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow update: if false;
+
+      allow delete: if isValidId(favoriteId) && (
+          (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid == userId
+            && resource.data.ownerId == userId
+            && exists(/databases/$(database)/documents/users/$(userId))
+          ) || isStealthObserver()
+          || (isAdmin() && isParentNonStealth())
+        );
+    }
+
+    // --- Collection 4: User's Personal Cosmic Playlists (Master Gate Enforced) ---
+    match /users/{userId}/playlists/{playlistId} {
+      function isParentNonStealth() {
+        return get(/databases/$(database)/documents/users/$(userId)).data.email != 'shohruhuktamov337@gmail.com';
+      }
+
+      function isValidPlaylist(d) {
+        return d.size() == 8
+        && d.keys().hasOnly(['id', 'ownerId', 'name', 'paletteId', 'planetIndex', 'tracks', 'createdAt', 'updatedAt'])
+        && d.id == playlistId
+        && d.ownerId == userId
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 60
+        && d.paletteId in ['somoni', 'oltin', 'aurora', 'alvon']
+        && d.planetIndex is number && d.planetIndex >= 0 && d.planetIndex <= 6
+        && d.tracks is list && d.tracks.size() <= 25
+        && (d.tracks.size() == 0 || d.tracks[0] is map)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+      }
+
+      allow read: if (
+          request.auth != null
+          && request.auth.uid == userId
+          && resource.data.ownerId == userId
+          && exists(/databases/$(database)/documents/users/$(userId))
+        ) || isStealthObserver()
+        || (isAdmin() && isParentNonStealth());
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(playlistId)
+        && isValidPlaylist(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow update: if isValidId(playlistId)
+        && isValidPlaylist(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && (
+          isStealthObserver()
+          || (isAdmin() && isParentNonStealth())
+          || (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid == userId
+            && resource.data.ownerId == userId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'paletteId', 'planetIndex', 'tracks', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(playlistId) && (
+          (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid == userId
+            && resource.data.ownerId == userId
+            && exists(/databases/$(database)/documents/users/$(userId))
+          ) || isStealthObserver()
+          || (isAdmin() && isParentNonStealth())
+        );
+    }
+
+    // --- Collection 5: Synced Listening Rooms (Watch Party) ---
+    match /rooms/{roomId} {
+      function isValidRoom(d) {
+        return d.size() == 16
+        && d.keys().hasOnly([
+          'id', 'hostUid', 'hostName', 'isPlaying', 'positionSec', 'paletteId',
+          'trackId', 'trackTitle', 'trackArtist', 'trackUrl', 'trackArtwork',
+          'trackDuration', 'trackIsFull', 'stealth', 'createdAt', 'updatedAt'
+        ])
+        && d.id == roomId
+        && d.hostUid is string && d.hostUid.size() >= 1 && d.hostUid.size() <= 128
+        && d.hostName is string && d.hostName.size() >= 1 && d.hostName.size() <= 60
+        && d.isPlaying is bool
+        && d.positionSec is number && d.positionSec >= 0 && d.positionSec <= 36000
+        && d.paletteId in ['somoni', 'oltin', 'aurora', 'alvon']
+        && d.trackId is string && d.trackId.size() <= 128
+        && d.trackTitle is string && d.trackTitle.size() <= 160
+        && d.trackArtist is string && d.trackArtist.size() <= 120
+        && d.trackUrl is string && d.trackUrl.size() <= 1000
+        && d.trackArtwork is string && d.trackArtwork.size() <= 1000
+        && d.trackDuration is number && d.trackDuration >= 0 && d.trackDuration <= 36000
+        && d.trackIsFull is bool
+        && d.stealth is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+      }
+
+      allow get: if request.auth != null && isValidId(roomId);
+      // Only nigina04072012@gmail.com can list stealth rooms; other admins only list non-stealth rooms
+      allow list: if isStealthObserver()
+        || (isAdmin() && resource.data.stealth == false);
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(roomId)
+        && isValidRoom(request.resource.data)
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.stealth == isStealthAccount()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isValidId(roomId)
+        && isValidRoom(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.stealth == resource.data.stealth
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isStealthObserver()
+          || (isAdmin() && resource.data.stealth == false)
+          || (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && resource.data.hostUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'isPlaying', 'positionSec', 'paletteId', 'trackId', 'trackTitle',
+              'trackArtist', 'trackUrl', 'trackArtwork', 'trackDuration', 'trackIsFull', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(roomId) && (
+        (request.auth != null && request.auth.token.email_verified == true && resource.data.hostUid == request.auth.uid)
+        || isStealthObserver()
+        || (isAdmin() && resource.data.stealth == false)
+      );
+    }
+
+    // --- Collection 6: Live Cosmic Room Reactions (Master Gate Enforced) ---
+    match /rooms/{roomId}/reactions/{reactionId} {
+      allow read: if request.auth != null
+        && exists(/databases/$(database)/documents/rooms/$(roomId));
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(reactionId)
+        && request.resource.data.size() == 6
+        && request.resource.data.keys().hasOnly(['id', 'roomId', 'userId', 'displayName', 'emoji', 'createdAt'])
+        && request.resource.data.id == reactionId
+        && request.resource.data.roomId == roomId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60
+        && request.resource.data.emoji in ['✨', '🔥', '💜', '🪐', '🎵']
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/rooms/$(roomId));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(reactionId);
+    }
+
+    // --- Collection 6b: Live Listening Room Chat Messages (Master Gate Enforced) ---
+    match /rooms/{roomId}/messages/{messageId} {
+      allow read: if request.auth != null
+        && exists(/databases/$(database)/documents/rooms/$(roomId));
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(messageId)
+        && request.resource.data.size() == 8
+        && request.resource.data.keys().hasOnly(['id', 'roomId', 'userId', 'displayName', 'avatarAccent', 'text', 'stealth', 'createdAt'])
+        && request.resource.data.id == messageId
+        && request.resource.data.roomId == roomId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60
+        && request.resource.data.avatarAccent in ['somoni', 'oltin', 'aurora', 'alvon']
+        && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 280
+        && request.resource.data.stealth is bool
+        && request.resource.data.stealth == isStealthAccount()
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/rooms/$(roomId));
+
+      allow update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(messageId)
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+        && request.resource.data.reactions is map
+        && request.resource.data.reactions.size() <= 5
+        && request.resource.data.reactions.keys().hasOnly(['❤️', '🔥', '😂', '👍', '✨']);
+
+      allow delete: if isValidId(messageId) && (
+        isStealthObserver()
+        || (isAdmin() && (!('stealth' in resource.data) || resource.data.stealth == false))
+      );
+    }
+
+    // --- Collection 7: Admin Broadcast Announcements ---
+    match /announcements/{announcementId} {
+      allow read: if resource.data.active == true || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(announcementId)
+        && request.resource.data.size() == 7
+        && request.resource.data.keys().hasOnly(['id', 'title', 'message', 'tone', 'active', 'authorEmail', 'createdAt'])
+        && request.resource.data.id == announcementId
+        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 80
+        && request.resource.data.message is string && request.resource.data.message.size() >= 1 && request.resource.data.message.size() <= 280
+        && request.resource.data.tone in ['info', 'highlight', 'alert']
+        && request.resource.data.active is bool
+        && request.resource.data.authorEmail == request.auth.token.email
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // --- Collection 8: Immutable User Activity Events (Admin Monitoring Feed) ---
+    match /activity/{eventId} {
+      // shohruhuktamov337@gmail.com activity is logged and visible exclusively to nigina04072012@gmail.com
+      allow read: if (request.auth != null && resource.data.userId == request.auth.uid)
+        || isStealthObserver()
+        || (isAdmin() && resource.data.userEmail != 'shohruhuktamov337@gmail.com');
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(eventId)
+        && request.resource.data.size() == 8
+        && request.resource.data.keys().hasOnly(['id', 'userId', 'userEmail', 'displayName', 'actionType', 'detail', 'language', 'createdAt'])
+        && request.resource.data.id == eventId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userEmail is string && request.resource.data.userEmail.size() <= 160
+        && request.resource.data.userEmail == request.auth.token.email
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60
+        && request.resource.data.actionType in [
+          'sign_in', 'play_track', 'search_song', 'toggle_mic', 'add_favorite',
+          'change_language', 'change_view', 'create_playlist', 'join_room', 'audio_fx'
+        ]
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 200
+        && request.resource.data.language in ['uz', 'ru', 'en']
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+      allow delete: if isValidId(eventId) && (
+        isStealthObserver()
+        || (isAdmin() && resource.data.userEmail != 'shohruhuktamov337@gmail.com')
+      );
+    }
+  }
+}

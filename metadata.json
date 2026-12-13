@@ -1,0 +1,6 @@
+{
+  "name": "SamoVibe",
+  "description": "Istalgan qo'shiq sadolari ostida jonlanadigan interaktiv 3D koinot va galaktika sayohati.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}

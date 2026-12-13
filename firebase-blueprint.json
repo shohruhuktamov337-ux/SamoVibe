@@ -1,0 +1,676 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal cosmic visualizer profile storing user identity, email, preferred UI language, avatar accent, saved visualizer settings, and live activity state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated user UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address for admin identification.",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User chosen profile display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred interface language code.",
+          "enum": ["uz", "ru", "en"],
+          "maxLength": 5
+        },
+        "avatarAccent": {
+          "type": "string",
+          "description": "Profile avatar cosmic accent color theme.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL from Google account.",
+          "maxLength": 500
+        },
+        "paletteId": {
+          "type": "string",
+          "description": "Last selected cosmic color palette.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "cameraView": {
+          "type": "string",
+          "description": "Last selected 3D camera view mode.",
+          "enum": ["galaxy", "planet", "core", "voyage"],
+          "maxLength": 16
+        },
+        "autoPalette": {
+          "type": "boolean",
+          "description": "Whether automatic music-mood palette switching is enabled."
+        },
+        "lyricsEnabled": {
+          "type": "boolean",
+          "description": "Whether floating lyrics overlay is enabled."
+        },
+        "volume": {
+          "type": "number",
+          "description": "Audio playback volume between 0 and 1."
+        },
+        "activityStatus": {
+          "type": "string",
+          "description": "Current user visualizer status for admin dashboard visibility.",
+          "enum": ["listening", "mic", "idle"],
+          "maxLength": 16
+        },
+        "currentTrackTitle": {
+          "type": "string",
+          "description": "Optional title of the track currently loaded or playing.",
+          "maxLength": 160
+        },
+        "currentTrackArtist": {
+          "type": "string",
+          "description": "Optional artist of the track currently loaded or playing.",
+          "maxLength": 120
+        },
+        "lastAction": {
+          "type": "string",
+          "description": "Short description of the user's most recent action.",
+          "maxLength": 160
+        },
+        "favoritesCount": {
+          "type": "number",
+          "description": "Number of favorite tracks saved by the user."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent activity."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "language",
+        "avatarAccent",
+        "paletteId",
+        "cameraView",
+        "autoPalette",
+        "lyricsEnabled",
+        "volume",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteTrack": {
+      "title": "FavoriteTrack",
+      "description": "A song saved to the user's personal favorites collection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized track document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who saved this track.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Song title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "artist": {
+          "type": "string",
+          "description": "Song artist name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "duration": {
+          "type": "number",
+          "description": "Track duration in seconds."
+        },
+        "url": {
+          "type": "string",
+          "description": "Stream or audio URL for playback.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "artwork": {
+          "type": "string",
+          "description": "Optional album cover artwork URL.",
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin type of the saved track.",
+          "enum": ["search", "url"],
+          "maxLength": 16
+        },
+        "isFullTrack": {
+          "type": "boolean",
+          "description": "Whether the track is full-length or a preview clip."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the favorite was added."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "artist",
+        "duration",
+        "url",
+        "source",
+        "isFullTrack",
+        "createdAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Personal cosmic playlist linked to a color palette and planet, storing up to 25 saved tracks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized playlist document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this playlist.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist display title.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "paletteId": {
+          "type": "string",
+          "description": "Cosmic color palette activated with this playlist.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "planetIndex": {
+          "type": "number",
+          "description": "Anchored planet index (0..6) associated with this playlist."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Ordered list of up to 25 tracks in the playlist.",
+          "maxItems": 25,
+          "items": {
+            "type": "object"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the playlist was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the playlist was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "paletteId",
+        "planetIndex",
+        "tracks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListeningRoom": {
+      "title": "ListeningRoom",
+      "description": "Synchronized watch-party room allowing a verified host to broadcast track, playback position, and cosmic palette to joined listeners.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Shareable room code matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "UID of the room host.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the host.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isPlaying": {
+          "type": "boolean",
+          "description": "Whether synchronized playback is currently active."
+        },
+        "positionSec": {
+          "type": "number",
+          "description": "Current playback position in seconds (0..36000)."
+        },
+        "paletteId": {
+          "type": "string",
+          "description": "Active cosmic color palette for the room.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Sanitized ID of the synced track, or empty string when idle.",
+          "maxLength": 128
+        },
+        "trackTitle": {
+          "type": "string",
+          "description": "Title of the synced track.",
+          "maxLength": 160
+        },
+        "trackArtist": {
+          "type": "string",
+          "description": "Artist of the synced track.",
+          "maxLength": 120
+        },
+        "trackUrl": {
+          "type": "string",
+          "description": "Shareable audio stream URL for synced playback.",
+          "maxLength": 1000
+        },
+        "trackArtwork": {
+          "type": "string",
+          "description": "Optional artwork URL or empty string.",
+          "maxLength": 1000
+        },
+        "trackDuration": {
+          "type": "number",
+          "description": "Synced track duration in seconds (0..36000)."
+        },
+        "trackIsFull": {
+          "type": "boolean",
+          "description": "Whether the synced track is full-length."
+        },
+        "stealth": {
+          "type": "boolean",
+          "description": "True when created by the privacy-shielded owner account so it is excluded from admin monitoring."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room state was last synced."
+        }
+      },
+      "required": [
+        "id",
+        "hostUid",
+        "hostName",
+        "isPlaying",
+        "positionSec",
+        "paletteId",
+        "trackId",
+        "trackTitle",
+        "trackArtist",
+        "trackUrl",
+        "trackArtwork",
+        "trackDuration",
+        "trackIsFull",
+        "stealth",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomReaction": {
+      "title": "RoomReaction",
+      "description": "Immutable live emoji reaction emitted inside an active listening room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized reaction document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Parent listening room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who sent the reaction.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Sender display name shown floating in space.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "emoji": {
+          "type": "string",
+          "description": "Allowed cosmic reaction emoji.",
+          "enum": ["✨", "🔥", "💜", "🪐", "🎵"],
+          "maxLength": 8
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the reaction was sent."
+        }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "userId",
+        "displayName",
+        "emoji",
+        "createdAt"
+      ]
+    },
+    "RoomChatMessage": {
+      "title": "RoomChatMessage",
+      "description": "Immutable live text chat message sent by a verified participant inside an active listening room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized message document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Parent listening room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the verified user who sent the message.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the sender.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarAccent": {
+          "type": "string",
+          "description": "Sender cosmic palette accent color.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "description": "Chat message body.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "stealth": {
+          "type": "boolean",
+          "description": "True when sent by the privacy-shielded owner account so it is excluded from admin chat monitoring."
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Optional map of allowed reaction emojis (❤️, 🔥, 😂, 👍, ✨) to arrays of reacting user UIDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was sent."
+        }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "userId",
+        "displayName",
+        "avatarAccent",
+        "text",
+        "stealth",
+        "createdAt"
+      ]
+    },
+    "AdminAnnouncement": {
+      "title": "AdminAnnouncement",
+      "description": "Broadcast announcement banner published by verified admins and visible to all visitors while active.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized announcement document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Announcement headline.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "description": "Announcement body text.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "tone": {
+          "type": "string",
+          "description": "Visual severity or accent tone of the banner.",
+          "enum": ["info", "highlight", "alert"],
+          "maxLength": 16
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the announcement is currently visible to users."
+        },
+        "authorEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the admin who published the announcement.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the announcement was published."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "message",
+        "tone",
+        "active",
+        "authorEmail",
+        "createdAt"
+      ]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Immutable audit record of a user action visible in the Admin Panel activity log.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized activity event document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who performed the action.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the user who performed the action.",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name snapshot at the time of the action.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Categorized user action type.",
+          "enum": [
+            "sign_in",
+            "play_track",
+            "search_song",
+            "toggle_mic",
+            "add_favorite",
+            "change_language",
+            "change_view",
+            "create_playlist",
+            "join_room",
+            "audio_fx"
+          ],
+          "maxLength": 32
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short detail describing what the user played, searched, or selected.",
+          "maxLength": 200
+        },
+        "language": {
+          "type": "string",
+          "description": "Active UI language when the event occurred.",
+          "enum": ["uz", "ru", "en"],
+          "maxLength": 5
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the activity occurred."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userEmail",
+        "displayName",
+        "actionType",
+        "detail",
+        "language",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "System-managed admin registry document (read-only by admins, never client-writable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Admin UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Personal profile, visualizer preferences, and current activity owned by userId and readable by verified admin."
+    },
+    "/users/{userId}/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/FavoriteTrack" },
+      "description": "Subcollection of favorite tracks saved by userId."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "Subcollection of personal cosmic playlists owned by userId."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ListeningRoom" },
+      "description": "Synced watch-party listening rooms controlled by their host and readable by signed-in participants who have the room code."
+    },
+    "/rooms/{roomId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/RoomReaction" },
+      "description": "Immutable live cosmic reactions inside an active listening room."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomChatMessage" },
+      "description": "Immutable real-time chat messages exchanged inside an active listening room."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/AdminAnnouncement" },
+      "description": "Admin-published broadcast announcements readable by visitors while active."
+    },
+    "/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Immutable user activity feed created by verified profile owners and monitored in the Admin Panel."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Locked admin role registry (never writable from clients)."
+    }
+  }
+}
