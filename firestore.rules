@@ -10,6 +10,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 30 && key.matches('^[a-z0-9_]+$');
+    }
+
     function isStealthAccount() {
       return request.auth != null
         && request.auth.token.email_verified == true
@@ -44,13 +48,14 @@ service cloud.firestore {
     match /users/{userId} {
       function isValidUserProfile(d) {
         return d.keys().hasOnly([
-          'uid', 'email', 'displayName', 'language', 'avatarAccent', 'photoUrl',
+          'uid', 'email', 'displayName', 'username', 'language', 'avatarAccent', 'photoUrl',
           'paletteId', 'cameraView', 'autoPalette', 'lyricsEnabled', 'volume',
           'activityStatus', 'currentTrackTitle', 'currentTrackArtist', 'lastAction',
           'favoritesCount', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
         && d.uid == userId
         && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60
+        && (!('username' in d) || isValidUsernameKey(d.username))
         && d.language in ['uz', 'ru', 'en']
         && d.avatarAccent in ['somoni', 'oltin', 'aurora', 'alvon']
         && (!('photoUrl' in d) || (d.photoUrl is string && d.photoUrl.size() <= 500))
@@ -104,7 +109,7 @@ service cloud.firestore {
             && request.auth.uid == userId
             && (!('email' in request.resource.data) || request.resource.data.email == request.auth.token.email)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'displayName', 'language', 'avatarAccent', 'photoUrl', 'email',
+              'displayName', 'username', 'language', 'avatarAccent', 'photoUrl', 'email',
               'paletteId', 'cameraView', 'autoPalette', 'lyricsEnabled', 'volume',
               'activityStatus', 'currentTrackTitle', 'currentTrackArtist',
               'lastAction', 'favoritesCount', 'lastActiveAt', 'updatedAt'
@@ -119,10 +124,89 @@ service cloud.firestore {
       );
     }
 
+    // --- Collection 2b: Public Unique Username Directory (Pillar 6 PII Isolation — Zero Emails) ---
+    match /usernames/{usernameKey} {
+      function isValidUsernameDoc(d) {
+        return d.keys().hasAll([
+          'username', 'uid', 'displayName', 'displayNameLower', 'avatarAccent', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'username', 'uid', 'displayName', 'displayNameLower', 'avatarAccent', 'photoUrl',
+          'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && d.username == usernameKey
+        && isValidUsernameKey(d.username)
+        && d.uid is string && d.uid.size() >= 1 && d.uid.size() <= 128 && isValidId(d.uid)
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60
+        && d.displayNameLower is string && d.displayNameLower.size() >= 1 && d.displayNameLower.size() <= 60
+        && d.avatarAccent in ['somoni', 'oltin', 'aurora', 'alvon']
+        && (!('photoUrl' in d) || (d.photoUrl is string && d.photoUrl.size() <= 500))
+        && (!('lastActiveAt' in d) || d.lastActiveAt is timestamp)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+      }
+
+      allow get: if request.auth != null && isValidUsernameKey(usernameKey);
+      allow list: if request.auth != null
+        && resource.data.username is string
+        && resource.data.uid is string;
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameDoc(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt == request.time);
+
+      allow update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameDoc(request.resource.data)
+        && request.resource.data.username == resource.data.username
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'displayNameLower', 'avatarAccent', 'photoUrl', 'lastActiveAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidUsernameKey(usernameKey) && (
+        (request.auth != null && request.auth.token.email_verified == true && resource.data.uid == request.auth.uid)
+        || isAdmin()
+      );
+    }
+
     // --- Collection 3: User's Saved Favorite Tracks (Master Gate Enforced) ---
     match /users/{userId}/favorites/{favoriteId} {
       function isParentNonStealth() {
         return get(/databases/$(database)/documents/users/$(userId)).data.email != 'shohruhuktamov337@gmail.com';
+      }
+
+      function isValidFavorite(d) {
+        return d.keys().hasAll([
+          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'source', 'isFullTrack', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'createdAt'
+        ])
+        && d.id == favoriteId
+        && d.ownerId == userId
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && d.artist is string && d.artist.size() >= 1 && d.artist.size() <= 120
+        && d.duration is number && d.duration >= 0 && d.duration <= 36000
+        && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
+        && (!('artwork' in d) || (d.artwork is string && d.artwork.size() <= 1000))
+        && d.source in ['search', 'url']
+        && d.isFullTrack is bool
+        && d.createdAt is timestamp;
       }
 
       allow read: if (
@@ -137,24 +221,90 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.uid == userId
         && isValidId(favoriteId)
-        && request.resource.data.keys().hasOnly([
-          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'createdAt'
-        ])
-        && request.resource.data.id == favoriteId
-        && request.resource.data.ownerId == userId
-        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
-        && request.resource.data.artist is string && request.resource.data.artist.size() >= 1 && request.resource.data.artist.size() <= 120
-        && request.resource.data.duration is number && request.resource.data.duration >= 0 && request.resource.data.duration <= 36000
-        && request.resource.data.url is string && request.resource.data.url.size() >= 1 && request.resource.data.url.size() <= 1000
-        && (!('artwork' in request.resource.data) || (request.resource.data.artwork is string && request.resource.data.artwork.size() <= 1000))
-        && request.resource.data.source in ['search', 'url']
-        && request.resource.data.isFullTrack is bool
+        && isValidFavorite(request.resource.data)
         && request.resource.data.createdAt == request.time
         && exists(/databases/$(database)/documents/users/$(userId));
 
-      allow update: if false;
+      allow update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(favoriteId)
+        && isValidFavorite(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'createdAt'
+        ])
+        && exists(/databases/$(database)/documents/users/$(userId));
 
       allow delete: if isValidId(favoriteId) && (
+          (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid == userId
+            && resource.data.ownerId == userId
+            && exists(/databases/$(database)/documents/users/$(userId))
+          ) || isStealthObserver()
+          || (isAdmin() && isParentNonStealth())
+        );
+    }
+
+    // --- Collection 3b: User's Cloud Listening History (Master Gate Enforced) ---
+    match /users/{userId}/history/{historyId} {
+      function isParentNonStealth() {
+        return get(/databases/$(database)/documents/users/$(userId)).data.email != 'shohruhuktamov337@gmail.com';
+      }
+
+      function isValidHistoryEntry(d) {
+        return d.keys().hasAll([
+          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'source', 'isFullTrack', 'playedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'ownerId', 'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'playedAt'
+        ])
+        && d.id == historyId
+        && d.ownerId == userId
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && d.artist is string && d.artist.size() >= 1 && d.artist.size() <= 120
+        && d.duration is number && d.duration >= 0 && d.duration <= 36000
+        && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
+        && (!('artwork' in d) || (d.artwork is string && d.artwork.size() <= 1000))
+        && d.source in ['search', 'url']
+        && d.isFullTrack is bool
+        && d.playedAt is timestamp;
+      }
+
+      allow read: if (
+          request.auth != null
+          && request.auth.uid == userId
+          && resource.data.ownerId == userId
+          && exists(/databases/$(database)/documents/users/$(userId))
+        ) || isStealthObserver()
+        || (isAdmin() && isParentNonStealth());
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(historyId)
+        && isValidHistoryEntry(request.resource.data)
+        && request.resource.data.playedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && isValidId(historyId)
+        && isValidHistoryEntry(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.playedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'artist', 'duration', 'url', 'artwork', 'source', 'isFullTrack', 'playedAt'
+        ])
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow delete: if isValidId(historyId) && (
           (
             request.auth != null
             && request.auth.token.email_verified == true
@@ -234,7 +384,7 @@ service cloud.firestore {
         );
     }
 
-    // --- Collection 5: Synced Listening Rooms (Watch Party) ---
+    // --- Collection 5: Synced Listening Rooms (Legacy / Watch Party) ---
     match /rooms/{roomId} {
       function isValidRoom(d) {
         return d.size() == 16
@@ -262,7 +412,6 @@ service cloud.firestore {
       }
 
       allow get: if request.auth != null && isValidId(roomId);
-      // Only nigina04072012@gmail.com can list stealth rooms; other admins only list non-stealth rooms
       allow list: if isStealthObserver()
         || (isAdmin() && resource.data.stealth == false);
 
@@ -359,6 +508,144 @@ service cloud.firestore {
       allow delete: if isValidId(messageId) && (
         isStealthObserver()
         || (isAdmin() && (!('stealth' in resource.data) || resource.data.stealth == false))
+      );
+    }
+
+    // --- Collection 6c: Direct 1-on-1 Persistent Chats (Works Offline, Username-Based) ---
+    match /directChats/{chatId} {
+      function isValidDirectChat(d) {
+        return d.keys().hasAll([
+          'id', 'participantIds', 'participantProfiles', 'lastMessageText',
+          'lastMessageSenderId', 'readAt', 'stealth', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'participantIds', 'participantProfiles', 'lastMessageText',
+          'lastMessageSenderId', 'lastMessageAt', 'readAt', 'stealth', 'createdAt', 'updatedAt'
+        ])
+        && d.id == chatId
+        && d.participantIds is list && d.participantIds.size() == 2
+        && d.participantIds[0] is string && isValidId(d.participantIds[0])
+        && d.participantIds[1] is string && isValidId(d.participantIds[1])
+        && d.participantIds[0] != d.participantIds[1]
+        && d.participantProfiles is map && d.participantProfiles.size() <= 2
+        && d.lastMessageText is string && d.lastMessageText.size() <= 280
+        && d.lastMessageSenderId is string && d.lastMessageSenderId.size() <= 128
+        && (!('lastMessageAt' in d) || d.lastMessageAt is timestamp)
+        && d.readAt is map && d.readAt.size() <= 2
+        && d.stealth is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(chatId) && (
+        (request.auth != null && (resource == null || request.auth.uid in resource.data.participantIds))
+        || isStealthObserver()
+        || (isAdmin() && resource != null && resource.data.stealth == false)
+      );
+
+      allow list: if (request.auth != null && request.auth.uid in resource.data.participantIds)
+        || isStealthObserver()
+        || (isAdmin() && resource.data.stealth == false);
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(chatId)
+        && isValidDirectChat(request.resource.data)
+        && request.auth.uid in request.resource.data.participantIds
+        && (!isStealthAccount() || request.resource.data.stealth == true)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!('lastMessageAt' in request.resource.data) || request.resource.data.lastMessageAt == request.time)
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isValidId(chatId)
+        && isValidDirectChat(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.participantIds == resource.data.participantIds
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (!isStealthAccount() || request.resource.data.stealth == true)
+        && (!resource.data.stealth || request.resource.data.stealth == true)
+        && (
+          isStealthObserver()
+          || (isAdmin() && resource.data.stealth == false)
+          || (
+            request.auth != null
+            && request.auth.token.email_verified == true
+            && request.auth.uid in resource.data.participantIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'participantProfiles', 'lastMessageText', 'lastMessageSenderId',
+              'lastMessageAt', 'readAt', 'stealth', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(chatId) && (
+        isStealthObserver()
+        || (isAdmin() && resource.data.stealth == false)
+      );
+    }
+
+    // --- Collection 6d: Direct Chat Messages (Master Gate Enforced) ---
+    match /directChats/{chatId}/messages/{messageId} {
+      function parentChat() {
+        return get(/databases/$(database)/documents/directChats/$(chatId));
+      }
+
+      function isParticipant() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/directChats/$(chatId))
+          && request.auth.uid in parentChat().data.participantIds;
+      }
+
+      function isValidDirectMessage(d) {
+        return d.keys().hasAll([
+          'id', 'chatId', 'senderId', 'senderName', 'senderUsername', 'avatarAccent', 'text', 'stealth', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'chatId', 'senderId', 'senderName', 'senderUsername', 'avatarAccent', 'text', 'reactions', 'stealth', 'createdAt'
+        ])
+        && d.id == messageId
+        && d.chatId == chatId
+        && d.senderId is string && d.senderId.size() >= 1 && d.senderId.size() <= 128
+        && d.senderName is string && d.senderName.size() >= 1 && d.senderName.size() <= 60
+        && d.senderUsername is string && d.senderUsername.size() <= 30
+        && d.avatarAccent in ['somoni', 'oltin', 'aurora', 'alvon']
+        && d.text is string && d.text.size() >= 1 && d.text.size() <= 500
+        && (!('reactions' in d) || (d.reactions is map && d.reactions.size() <= 5 && d.reactions.keys().hasOnly(['❤️', '🔥', '😂', '👍', '✨'])))
+        && d.stealth is bool
+        && d.createdAt is timestamp;
+      }
+
+      allow read: if isParticipant()
+        || isStealthObserver()
+        || (isAdmin() && exists(/databases/$(database)/documents/directChats/$(chatId)) && parentChat().data.stealth == false && resource.data.stealth == false);
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(chatId)
+        && isValidId(messageId)
+        && isValidDirectMessage(request.resource.data)
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.stealth == isStealthAccount()
+        && request.resource.data.createdAt == request.time
+        && isParticipant();
+
+      allow update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && isValidId(chatId)
+        && isValidId(messageId)
+        && isValidDirectMessage(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.chatId == resource.data.chatId
+        && request.resource.data.senderId == resource.data.senderId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+        && isParticipant();
+
+      allow delete: if isValidId(chatId) && isValidId(messageId) && (
+        isStealthObserver()
+        || (isAdmin() && resource.data.stealth == false)
       );
     }
 

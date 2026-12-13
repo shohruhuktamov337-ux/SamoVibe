@@ -24,6 +24,13 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase user handle used to search and start direct chats.",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]+$"
+        },
         "language": {
           "type": "string",
           "description": "Preferred interface language code.",
@@ -633,6 +640,224 @@
         }
       },
       "required": ["uid"]
+    },
+    "UsernameEntry": {
+      "title": "UsernameEntry",
+      "description": "Public non-PII unique username registry allowing users to enforce unique names and find each other for direct chat.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase username key matching document ID.",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "UID of the user who owns this unique username.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name shown in search and chat.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "displayNameLower": {
+          "type": "string",
+          "description": "Lowercase display name for prefix search.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarAccent": {
+          "type": "string",
+          "description": "Public avatar cosmic palette.",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional public avatar image URL.",
+          "maxLength": 500
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last active timestamp for online/offline indication."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when username was claimed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was updated."
+        }
+      },
+      "required": ["username", "uid", "displayName", "displayNameLower", "avatarAccent", "createdAt", "updatedAt"]
+    },
+    "ListeningHistoryEntry": {
+      "title": "ListeningHistoryEntry",
+      "description": "A recently listened track stored in the user's personal cloud listening history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "duration": {
+          "type": "number"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["search", "url"],
+          "maxLength": 16
+        },
+        "isFullTrack": {
+          "type": "boolean"
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "title", "artist", "duration", "url", "source", "isFullTrack", "playedAt"]
+    },
+    "DirectChat": {
+      "title": "DirectChat",
+      "description": "Persistent 1-on-1 direct chat conversation between two users that works even when a participant is offline.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Sorted pair of two unique user UIDs."
+        },
+        "participantProfiles": {
+          "type": "object",
+          "description": "Cached public profile snapshots for the two participants."
+        },
+        "lastMessageText": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "readAt": {
+          "type": "object",
+          "description": "Map of participant UID to server timestamp of when they last read this conversation."
+        },
+        "stealth": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "participantIds", "participantProfiles", "lastMessageText", "lastMessageSenderId", "readAt", "stealth", "createdAt", "updatedAt"]
+    },
+    "DirectChatMessage": {
+      "title": "DirectChatMessage",
+      "description": "Message exchanged in a direct 1-on-1 chat with reactions and read-receipt support.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "senderUsername": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "avatarAccent": {
+          "type": "string",
+          "enum": ["somoni", "oltin", "aurora", "alvon"],
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "reactions": {
+          "type": "object"
+        },
+        "stealth": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "chatId", "senderId", "senderName", "senderUsername", "avatarAccent", "text", "stealth", "createdAt"]
     }
   },
   "firestore": {
@@ -640,9 +865,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Personal profile, visualizer preferences, and current activity owned by userId and readable by verified admin."
     },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UsernameEntry" },
+      "description": "Public unique username registry enabling username search and preventing duplicate usernames."
+    },
     "/users/{userId}/favorites/{favoriteId}": {
       "schema": { "$ref": "#/entities/FavoriteTrack" },
       "description": "Subcollection of favorite tracks saved by userId."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/ListeningHistoryEntry" },
+      "description": "Subcollection of recently played tracks saved by userId."
     },
     "/users/{userId}/playlists/{playlistId}": {
       "schema": { "$ref": "#/entities/UserPlaylist" },
@@ -659,6 +892,14 @@
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/RoomChatMessage" },
       "description": "Immutable real-time chat messages exchanged inside an active listening room."
+    },
+    "/directChats/{chatId}": {
+      "schema": { "$ref": "#/entities/DirectChat" },
+      "description": "Persistent 1-on-1 direct chat conversations searchable by username."
+    },
+    "/directChats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectChatMessage" },
+      "description": "Messages inside a 1-on-1 direct chat conversation."
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/AdminAnnouncement" },

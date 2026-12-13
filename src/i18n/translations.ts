@@ -129,6 +129,18 @@ export interface TranslationDictionary {
   profileLocalTitle: string;
   profileLocalSavedHint: string;
   profileLocalCreateButton: string;
+  profileUsernameLabel: string;
+  profileUsernamePlaceholder: string;
+  profileUsernameHint: string;
+  profileUsernameTaken: string;
+  profileUsernameInvalid: string;
+  profileUsernameAvailable: string;
+  profileTabSettings: string;
+  profileTabFavorites: string;
+  profileTabHistory: string;
+  profileHistoryCount: string;
+  profileHistoryEmpty: string;
+  profileFavoritesEmpty: string;
 
   // Admin Panel
   adminButton: string;
@@ -270,6 +282,29 @@ export interface TranslationDictionary {
   adminChatsAllRooms: string;
   adminChatsDeleteMsg: string;
   announcementDismiss: string;
+
+  // Direct Chat (Username-Based, Works Offline + Read Receipts)
+  chatButtonTitle: string;
+  chatModalTitle: string;
+  chatModalSubtitle: string;
+  chatSearchPlaceholder: string;
+  chatSearchResultsLabel: string;
+  chatSuggestedUsersLabel: string;
+  chatNoUsersFound: string;
+  chatConversationsLabel: string;
+  chatNoConversations: string;
+  chatWriteButton: string;
+  chatBackButton: string;
+  chatOnline: string;
+  chatOffline: string;
+  chatOfflineDeliveryHint: string;
+  chatSignInRequired: string;
+  chatStatusSending: string;
+  chatStatusSent: string;
+  chatStatusSeen: string;
+  chatStatusFailed: string;
+  chatRetryButton: string;
+  chatYourUsernameLabel: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
@@ -398,6 +433,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     profileLocalTitle: 'Qurilmada shaxsiy profil',
     profileLocalSavedHint: 'Ushbu qurilmada saqlanadi',
     profileLocalCreateButton: 'Profilni saqlash',
+    profileUsernameLabel: 'Foydalanuvchi nomi (@username)',
+    profileUsernamePlaceholder: 'masalan: ali_07',
+    profileUsernameHint: "Lotin harflari, raqam va _ belgisi (kamida 3 ta belgi). Har bir foydalanuvchida takrorlanmas bo'ladi.",
+    profileUsernameTaken: "Bu foydalanuvchi nomi allaqachon band. Boshqa nom kiriting.",
+    profileUsernameInvalid: "Foydalanuvchi nomi kamida 3 ta lotin harfi, raqam yoki _ dan iborat bo'lsin.",
+    profileUsernameAvailable: "Ushbu nom bo'sh",
+    profileTabSettings: 'Profil',
+    profileTabFavorites: 'Sevimlilar',
+    profileTabHistory: 'Eshitilganlar',
+    profileHistoryCount: "Eshitilgan qo'shiqlar",
+    profileHistoryEmpty: "Hozircha eshitilgan qo'shiqlar yo'q — biror qo'shiqni qo'ying.",
+    profileFavoritesEmpty: "Hozircha sevimli qo'shiqlar yo'q — yurakchani bosib saqlang.",
 
     adminButton: 'Admin',
     adminTitle: 'Admin Panel',
@@ -505,25 +552,25 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     historyEmpty: "Oxirgi tinglangan qo'shiqlar shu yerda ko'rinadi",
     historyClear: 'Tozalash',
 
-    roomButtonTitle: "Do'stlar bilan birga tinglash xonasi",
-    roomModalTitle: 'Kosmik Tinglash Xonasi',
-    roomModalSubtitle: "Do'stlar bilan bitta galaktikada sinxron musiqa tinglang",
-    roomCreateTitle: 'Yangi xona ochish',
-    roomCreateDesc: "Siz boshlovchi bo'lasiz — qo'shiq va rang barchada bir xil o'zgaradi.",
-    roomCreateButton: 'Xona yaratish',
-    roomJoinTitle: 'Xona kodi orqali kirish',
-    roomCodePlaceholder: 'Masalan: 482916',
+    roomButtonTitle: 'Chat',
+    roomModalTitle: 'Chat',
+    roomModalSubtitle: "Foydalanuvchi nomi orqali topib yozishing",
+    roomCreateTitle: 'Yangi chat ochish',
+    roomCreateDesc: "Foydalanuvchi nomi orqali do'stlaringizni toping.",
+    roomCreateButton: 'Chat boshlash',
+    roomJoinTitle: 'Foydalanuvchi qidirish',
+    roomCodePlaceholder: 'Foydalanuvchi nomi...',
     roomJoinButton: 'Kirish',
-    roomActiveLabel: 'Xona',
+    roomActiveLabel: 'Chat',
     roomHostBadge: 'Boshlovchi',
-    roomListenerBadge: 'Tinglovchi',
+    roomListenerBadge: 'Ishtirokchi',
     roomCopyInvite: 'Havolani nusxalash',
     roomCopied: 'Nusxalandi!',
     roomLeave: 'Chiqish',
-    roomSignInRequired: 'Xona yaratish yoki kirish uchun avval Google orqali kiring.',
-    roomNotFound: 'Bunday kodli xona topilmadi.',
+    roomSignInRequired: 'Chatdan foydalanish uchun avval Google orqali kiring.',
+    roomNotFound: 'Foydalanuvchi topilmadi.',
     roomReactionsLabel: 'Reaksiyalar',
-    roomChatTitle: 'Xona chati',
+    roomChatTitle: 'Chat',
     roomChatButton: 'Chat',
     roomChatEmpty: 'Hozircha xabarlar yo‘q. Birinchi bo‘lib yozing!',
     roomChatPlaceholder: 'Xabar yozing...',
@@ -561,10 +608,32 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
     roomChatReactAria: 'Reaksiya bildirish',
     adminChatsTab: 'Chatlar',
-    adminChatsEmpty: 'Hozircha xona yozishmalari yo‘q.',
-    adminChatsAllRooms: 'Barcha xonalar',
+    adminChatsEmpty: 'Hozircha chat yozishmalari yo‘q.',
+    adminChatsAllRooms: 'Barcha chatlar',
     adminChatsDeleteMsg: "Xabarni o'chirish",
     announcementDismiss: 'Yopish',
+
+    chatButtonTitle: 'Chat',
+    chatModalTitle: 'Chat',
+    chatModalSubtitle: "Foydalanuvchi nomi (@username) bo'yicha qidiring va oflayn bo'lsa ham yozing",
+    chatSearchPlaceholder: "Foydalanuvchi nomi (@username) qidiring...",
+    chatSearchResultsLabel: 'Topilgan foydalanuvchilar',
+    chatSuggestedUsersLabel: 'Foydalanuvchilar',
+    chatNoUsersFound: "Bunday foydalanuvchi topilmadi.",
+    chatConversationsLabel: 'Suhbatlar',
+    chatNoConversations: "Hozircha suhbatlar yo'q. Yuqoridan foydalanuvchi nomini qidiring!",
+    chatWriteButton: 'Yozish',
+    chatBackButton: 'Orqaga',
+    chatOnline: 'Onlayn',
+    chatOffline: 'Oflayn',
+    chatOfflineDeliveryHint: "Oflayn — xabaringiz saqlanadi, kirganda ko'radi",
+    chatSignInRequired: "Chatda yozishish uchun avval Google orqali profilga kiring.",
+    chatStatusSending: 'Yuborilmoqda',
+    chatStatusSent: 'Yuborildi',
+    chatStatusSeen: "Ko'rildi",
+    chatStatusFailed: 'Borilmadi',
+    chatRetryButton: 'Qayta yuborish',
+    chatYourUsernameLabel: 'Sizning nomingiz',
   },
 
   ru: {
@@ -692,6 +761,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     profileLocalTitle: 'Локальный профиль на устройстве',
     profileLocalSavedHint: 'Сохранено на этом устройстве',
     profileLocalCreateButton: 'Сохранить профиль',
+    profileUsernameLabel: 'Имя пользователя (@username)',
+    profileUsernamePlaceholder: 'например: ali_07',
+    profileUsernameHint: 'Латинские буквы, цифры и _ (минимум 3 символа). Уникально для каждого пользователя.',
+    profileUsernameTaken: 'Это имя пользователя уже занято. Выберите другое.',
+    profileUsernameInvalid: 'Минимум 3 символа: латинские буквы, цифры или _.',
+    profileUsernameAvailable: 'Имя свободно',
+    profileTabSettings: 'Профиль',
+    profileTabFavorites: 'Избранное',
+    profileTabHistory: 'Прослушанные',
+    profileHistoryCount: 'Прослушанные треки',
+    profileHistoryEmpty: 'Пока нет прослушанных треков — включите любую песню.',
+    profileFavoritesEmpty: 'Пока нет избранных треков — нажмите на сердечко.',
 
     adminButton: 'Админ',
     adminTitle: 'Админ-панель',
@@ -799,25 +880,25 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     historyEmpty: 'Здесь появятся недавно прослушанные треки',
     historyClear: 'Очистить',
 
-    roomButtonTitle: 'Совместное прослушивание с друзьями',
-    roomModalTitle: 'Космическая Комната',
-    roomModalSubtitle: 'Слушайте музыку синхронно с друзьями в одной галактике',
-    roomCreateTitle: 'Создать новую комнату',
-    roomCreateDesc: 'Вы станете ведущим — трек и палитра синхронизируются у всех.',
-    roomCreateButton: 'Создать комнату',
-    roomJoinTitle: 'Войти по коду комнаты',
-    roomCodePlaceholder: 'Например: 482916',
-    roomJoinButton: 'Войти',
-    roomActiveLabel: 'Комната',
+    roomButtonTitle: 'Чат',
+    roomModalTitle: 'Чат',
+    roomModalSubtitle: 'Найдите пользователя по имени и напишите сообщение',
+    roomCreateTitle: 'Новый чат',
+    roomCreateDesc: 'Найдите друзей по уникальному имени пользователя.',
+    roomCreateButton: 'Начать чат',
+    roomJoinTitle: 'Поиск пользователя',
+    roomCodePlaceholder: 'Имя пользователя...',
+    roomJoinButton: 'Открыть',
+    roomActiveLabel: 'Чат',
     roomHostBadge: 'Ведущий',
-    roomListenerBadge: 'Слушатель',
+    roomListenerBadge: 'Участник',
     roomCopyInvite: 'Копировать ссылку',
     roomCopied: 'Скопировано!',
     roomLeave: 'Выйти',
-    roomSignInRequired: 'Войдите через Google, чтобы создать или войти в комнату.',
-    roomNotFound: 'Комната с таким кодом не найдена.',
+    roomSignInRequired: 'Войдите через Google, чтобы пользоваться чатом.',
+    roomNotFound: 'Пользователь не найден.',
     roomReactionsLabel: 'Реакции',
-    roomChatTitle: 'Чат комнаты',
+    roomChatTitle: 'Чат',
     roomChatButton: 'Чат',
     roomChatEmpty: 'Сообщений пока нет. Напишите первым!',
     roomChatPlaceholder: 'Напишите сообщение...',
@@ -855,10 +936,32 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
     roomChatReactAria: 'Реакция на сообщение',
     adminChatsTab: 'Чаты',
-    adminChatsEmpty: 'Сообщений в комнатах пока нет.',
-    adminChatsAllRooms: 'Все комнаты',
+    adminChatsEmpty: 'Сообщений в чатах пока нет.',
+    adminChatsAllRooms: 'Все чаты',
     adminChatsDeleteMsg: 'Удалить сообщение',
     announcementDismiss: 'Закрыть',
+
+    chatButtonTitle: 'Чат',
+    chatModalTitle: 'Чат',
+    chatModalSubtitle: 'Ищите по @username и пишите даже если собеседник офлайн',
+    chatSearchPlaceholder: 'Поиск по имени (@username)...',
+    chatSearchResultsLabel: 'Найденные пользователи',
+    chatSuggestedUsersLabel: 'Пользователи',
+    chatNoUsersFound: 'Пользователь не найден.',
+    chatConversationsLabel: 'Диалоги',
+    chatNoConversations: 'Диалогов пока нет. Найдите пользователя через поиск выше!',
+    chatWriteButton: 'Написать',
+    chatBackButton: 'Назад',
+    chatOnline: 'В сети',
+    chatOffline: 'Офлайн',
+    chatOfflineDeliveryHint: 'Офлайн — сообщение сохранится и придёт, когда зайдёт',
+    chatSignInRequired: 'Войдите через Google, чтобы общаться в чате.',
+    chatStatusSending: 'Отправка',
+    chatStatusSent: 'Отправлено',
+    chatStatusSeen: 'Прочитано',
+    chatStatusFailed: 'Не доставлено',
+    chatRetryButton: 'Повторить',
+    chatYourUsernameLabel: 'Ваше имя',
   },
 
   en: {
@@ -986,6 +1089,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     profileLocalTitle: 'Local profile on this device',
     profileLocalSavedHint: 'Saved on this device',
     profileLocalCreateButton: 'Save Profile',
+    profileUsernameLabel: 'Unique Username (@username)',
+    profileUsernamePlaceholder: 'e.g. ali_07',
+    profileUsernameHint: 'Letters, numbers, and _ (min 3 characters). Must be unique across all users.',
+    profileUsernameTaken: 'This username is already taken. Please pick another.',
+    profileUsernameInvalid: 'Username must be at least 3 characters (a-z, 0-9, _).',
+    profileUsernameAvailable: 'Username is available',
+    profileTabSettings: 'Profile',
+    profileTabFavorites: 'Favorites',
+    profileTabHistory: 'Listened',
+    profileHistoryCount: 'Listened songs',
+    profileHistoryEmpty: 'No listened songs yet — play any track to build your history.',
+    profileFavoritesEmpty: 'No favorite songs yet — tap the heart icon to save.',
 
     adminButton: 'Admin',
     adminTitle: 'Admin Panel',
@@ -1093,27 +1208,27 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     historyEmpty: 'Recently played tracks will appear here',
     historyClear: 'Clear',
 
-    roomButtonTitle: 'Synced listening room with friends',
-    roomModalTitle: 'Cosmic Listening Room',
-    roomModalSubtitle: 'Listen together in sync inside the same galaxy',
-    roomCreateTitle: 'Create a new room',
-    roomCreateDesc: 'You host playback — songs and cosmic colors sync for everyone.',
-    roomCreateButton: 'Create Room',
-    roomJoinTitle: 'Join with a room code',
-    roomCodePlaceholder: 'e.g. 482916',
-    roomJoinButton: 'Join',
-    roomActiveLabel: 'Room',
+    roomButtonTitle: 'Chat',
+    roomModalTitle: 'Chat',
+    roomModalSubtitle: 'Search users by unique username and message anytime',
+    roomCreateTitle: 'New chat',
+    roomCreateDesc: 'Find friends by their unique username.',
+    roomCreateButton: 'Start Chat',
+    roomJoinTitle: 'Search username',
+    roomCodePlaceholder: 'Username...',
+    roomJoinButton: 'Open',
+    roomActiveLabel: 'Chat',
     roomHostBadge: 'Host',
-    roomListenerBadge: 'Listener',
+    roomListenerBadge: 'Member',
     roomCopyInvite: 'Copy invite link',
     roomCopied: 'Copied!',
     roomLeave: 'Leave',
-    roomSignInRequired: 'Please sign in with Google to create or join a room.',
-    roomNotFound: 'No room found with that code.',
+    roomSignInRequired: 'Please sign in with Google to use Chat.',
+    roomNotFound: 'User not found.',
     roomReactionsLabel: 'Reactions',
-    roomChatTitle: 'Room Chat',
+    roomChatTitle: 'Chat',
     roomChatButton: 'Chat',
-    roomChatEmpty: 'No messages yet. Say hello to everyone!',
+    roomChatEmpty: 'No messages yet. Say hello!',
     roomChatPlaceholder: 'Type a message...',
     roomChatSend: 'Send',
     roomChatYou: 'You',
@@ -1149,9 +1264,31 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDictionary> = {
     },
     roomChatReactAria: 'React to message',
     adminChatsTab: 'Chats',
-    adminChatsEmpty: 'No room chat messages yet.',
-    adminChatsAllRooms: 'All rooms',
+    adminChatsEmpty: 'No chat messages yet.',
+    adminChatsAllRooms: 'All chats',
     adminChatsDeleteMsg: 'Delete message',
     announcementDismiss: 'Dismiss',
+
+    chatButtonTitle: 'Chat',
+    chatModalTitle: 'Chat',
+    chatModalSubtitle: 'Search by @username and message even if they are offline',
+    chatSearchPlaceholder: 'Search by username (@username)...',
+    chatSearchResultsLabel: 'Matching users',
+    chatSuggestedUsersLabel: 'People on SamoVibe',
+    chatNoUsersFound: 'No user found with that username.',
+    chatConversationsLabel: 'Conversations',
+    chatNoConversations: 'No conversations yet. Search a username above to start chatting!',
+    chatWriteButton: 'Message',
+    chatBackButton: 'Back',
+    chatOnline: 'Online',
+    chatOffline: 'Offline',
+    chatOfflineDeliveryHint: 'Offline — your message is saved for when they return',
+    chatSignInRequired: 'Please sign in with Google to start chatting.',
+    chatStatusSending: 'Sending',
+    chatStatusSent: 'Sent',
+    chatStatusSeen: 'Seen',
+    chatStatusFailed: 'Not delivered',
+    chatRetryButton: 'Retry',
+    chatYourUsernameLabel: 'Your handle',
   },
 };

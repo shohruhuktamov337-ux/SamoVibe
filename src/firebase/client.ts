@@ -19,6 +19,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -36,12 +37,17 @@ import type {
   CameraViewId,
   CosmicPaletteId,
   CosmicTrack,
+  DirectChat,
+  DirectChatMessage,
+  DirectChatParticipantSnapshot,
+  ListeningHistoryItem,
   ListeningRoom,
   RoomChatMessage,
   RoomMessageReactionEmoji,
   RoomReaction,
   RoomReactionEmoji,
   UserActivityStatus,
+  UsernameDirectoryItem,
   UserPlaylist,
   UserProfile,
 } from '../types/universe';
@@ -250,11 +256,65 @@ function timestampToMs(val: unknown): number {
   return 0;
 }
 
+export const USERNAME_TAKEN_CODE = 'USERNAME_TAKEN';
+
+export class UsernameTakenError extends Error {
+  readonly code = USERNAME_TAKEN_CODE;
+  constructor(username: string) {
+    super(`Username "${username}" is already taken`);
+    this.name = 'UsernameTakenError';
+  }
+}
+
+export function isUsernameTakenError(error: unknown): boolean {
+  if (error instanceof UsernameTakenError) return true;
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return (error as { code?: unknown }).code === USERNAME_TAKEN_CODE;
+  }
+  return error instanceof Error && error.message.includes(USERNAME_TAKEN_CODE);
+}
+
+const CYRILLIC_TO_LATIN: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z',
+  и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh',
+  ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h',
+};
+
+export function normalizeUsernameKey(raw: string): string {
+  const lowered = raw.trim().replace(/^@+/, '').toLowerCase();
+  let transliterated = '';
+  for (const ch of lowered) {
+    transliterated += CYRILLIC_TO_LATIN[ch] ?? ch;
+  }
+  return transliterated
+    .replace(/[\s.-]+/g, '_')
+    .replace(/[^a-z0-9_]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 30);
+}
+
+export function isValidUsernameKey(key: string): boolean {
+  return /^[a-z0-9_]{3,30}$/.test(key);
+}
+
+export function suggestBaseUsername(displayName: string, email?: string, uid?: string): string {
+  const fromName = normalizeUsernameKey(displayName);
+  if (fromName.length >= 3) return fromName.slice(0, 22);
+  const fromEmail = email ? normalizeUsernameKey(email.split('@')[0] || '') : '';
+  if (fromEmail.length >= 3) return fromEmail.slice(0, 22);
+  const tail = (uid || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6) || 'user';
+  return `samo_${tail}`.slice(0, 22);
+}
+
 function parseUserProfileDoc(fallbackUid: string, data: Record<string, unknown>): UserProfile {
+  const rawUsername = typeof data.username === 'string' ? normalizeUsernameKey(data.username) : '';
   return {
     uid: typeof data.uid === 'string' && data.uid ? data.uid : fallbackUid,
     email: sanitizeOptionalString(data.email, 160) || undefined,
     displayName: sanitizeDisplayName(String(data.displayName || '')),
+    username: isValidUsernameKey(rawUsername) ? rawUsername : undefined,
     language: clampLanguage(data.language),
     avatarAccent: clampPalette(data.avatarAccent),
     photoUrl: sanitizeOptionalString(data.photoUrl, 500) || undefined,
@@ -346,10 +406,28 @@ export async function createUserProfile(
     auth.currentUser?.email ?? profile.email,
     160,
   );
-  const clean: UserProfile = {
+  const cleanDisplayName = sanitizeDisplayName(profile.displayName);
+  const explicitUsername = profile.username ? normalizeUsernameKey(profile.username) : '';
+  const hasExplicit = Boolean(profile.username && profile.username.trim().length > 0);
+
+  if (hasExplicit && !isValidUsernameKey(explicitUsername)) {
+    throw new Error('INVALID_USERNAME');
+  }
+
+  const baseCandidate = explicitUsername || suggestBaseUsername(cleanDisplayName, verifiedEmail, safeUid);
+  const candidates = hasExplicit
+    ? [explicitUsername]
+    : [
+        baseCandidate,
+        `${baseCandidate.slice(0, 25)}_${Math.floor(10 + Math.random() * 89)}`,
+        `${baseCandidate.slice(0, 24)}_${Math.floor(100 + Math.random() * 899)}`,
+        `${baseCandidate.slice(0, 23)}_${Math.floor(1000 + Math.random() * 8999)}`,
+      ];
+
+  const cleanBase: Omit<UserProfile, 'username'> = {
     uid: safeUid,
     email: verifiedEmail || undefined,
-    displayName: sanitizeDisplayName(profile.displayName),
+    displayName: cleanDisplayName,
     language: clampLanguage(profile.language),
     avatarAccent: clampPalette(profile.avatarAccent),
     photoUrl: sanitizeOptionalString(profile.photoUrl, 500) || undefined,
@@ -362,67 +440,339 @@ export async function createUserProfile(
     favoritesCount: Math.max(0, Math.min(500, Math.floor(profile.favoritesCount ?? 0))),
   };
 
-  const payload: Record<string, unknown> = {
-    uid: clean.uid,
-    displayName: clean.displayName,
-    language: clean.language,
-    avatarAccent: clean.avatarAccent,
-    paletteId: clean.paletteId,
-    cameraView: clean.cameraView,
-    autoPalette: clean.autoPalette,
-    lyricsEnabled: clean.lyricsEnabled,
-    volume: clean.volume,
-    activityStatus: clean.activityStatus,
-    favoritesCount: clean.favoritesCount,
-    lastActiveAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (clean.email) {
-    payload.email = clean.email;
-  }
-  if (clean.photoUrl) {
-    payload.photoUrl = clean.photoUrl;
+  for (const candidate of candidates) {
+    if (!isValidUsernameKey(candidate)) continue;
+    try {
+      await runTransaction(db, async (tx) => {
+        const usernameRef = doc(db, 'usernames', candidate);
+        const usernameSnap = await tx.get(usernameRef);
+        if (usernameSnap.exists()) {
+          const ownerUid = String((usernameSnap.data() as Record<string, unknown>).uid || '');
+          if (ownerUid && ownerUid !== safeUid) {
+            throw new UsernameTakenError(candidate);
+          }
+        }
+
+        const userPayload: Record<string, unknown> = {
+          uid: cleanBase.uid,
+          displayName: cleanBase.displayName,
+          username: candidate,
+          language: cleanBase.language,
+          avatarAccent: cleanBase.avatarAccent,
+          paletteId: cleanBase.paletteId,
+          cameraView: cleanBase.cameraView,
+          autoPalette: cleanBase.autoPalette,
+          lyricsEnabled: cleanBase.lyricsEnabled,
+          volume: cleanBase.volume,
+          activityStatus: cleanBase.activityStatus,
+          favoritesCount: cleanBase.favoritesCount,
+          lastActiveAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanBase.email) {
+          userPayload.email = cleanBase.email;
+        }
+        if (cleanBase.photoUrl) {
+          userPayload.photoUrl = cleanBase.photoUrl;
+        }
+
+        const dirPayload: Record<string, unknown> = {
+          username: candidate,
+          uid: safeUid,
+          displayName: cleanBase.displayName,
+          displayNameLower: cleanBase.displayName.toLowerCase(),
+          avatarAccent: cleanBase.avatarAccent,
+          lastActiveAt: serverTimestamp(),
+          createdAt: usernameSnap.exists()
+            ? (usernameSnap.data() as Record<string, unknown>).createdAt ?? serverTimestamp()
+            : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanBase.photoUrl) {
+          dirPayload.photoUrl = cleanBase.photoUrl;
+        }
+
+        tx.set(doc(db, 'users', safeUid), userPayload);
+        tx.set(usernameRef, dirPayload);
+      });
+
+      return { ...cleanBase, username: candidate };
+    } catch (error) {
+      if (isUsernameTakenError(error)) {
+        if (hasExplicit) throw error;
+        continue;
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
   }
 
-  try {
-    await setDoc(doc(db, 'users', safeUid), payload);
-    return clean;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  throw new UsernameTakenError(baseCandidate);
 }
 
 export async function updateUserProfileIdentity(
   uid: string,
   fields: {
     displayName: string;
+    username?: string;
     language: AppLanguage;
     avatarAccent: CosmicPaletteId;
     photoUrl?: string;
   },
-): Promise<void> {
+): Promise<{ username?: string }> {
   const safeUid = toSafeDocId(uid);
   const path = `users/${safeUid}`;
-  const payload: Record<string, unknown> = {
-    displayName: sanitizeDisplayName(fields.displayName),
-    language: clampLanguage(fields.language),
-    avatarAccent: clampPalette(fields.avatarAccent),
-    lastActiveAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+  const cleanDisplayName = sanitizeDisplayName(fields.displayName);
+  const cleanAccent = clampPalette(fields.avatarAccent);
+  const cleanLanguage = clampLanguage(fields.language);
   const verifiedEmail = sanitizeOptionalString(auth.currentUser?.email, 160);
-  if (verifiedEmail) {
-    payload.email = verifiedEmail;
-  }
-  if (fields.photoUrl !== undefined) {
-    payload.photoUrl = sanitizeOptionalString(fields.photoUrl, 500);
+  const cleanPhotoUrl =
+    fields.photoUrl !== undefined ? sanitizeOptionalString(fields.photoUrl, 500) : undefined;
+  const requestedUsername =
+    fields.username !== undefined ? normalizeUsernameKey(fields.username) : undefined;
+
+  if (requestedUsername !== undefined && !isValidUsernameKey(requestedUsername)) {
+    throw new Error('INVALID_USERNAME');
   }
 
   try {
-    await updateDoc(doc(db, 'users', safeUid), payload);
+    let resolvedUsername: string | undefined;
+    await runTransaction(db, async (tx) => {
+      const userRef = doc(db, 'users', safeUid);
+      const userSnap = await tx.get(userRef);
+      const existingData = userSnap.exists()
+        ? (userSnap.data() as Record<string, unknown>)
+        : null;
+      const oldRaw =
+        existingData && typeof existingData.username === 'string'
+          ? normalizeUsernameKey(existingData.username)
+          : '';
+      const oldUsername = isValidUsernameKey(oldRaw) ? oldRaw : '';
+      const nextUsername = requestedUsername || oldUsername;
+      resolvedUsername = nextUsername || undefined;
+
+      const userUpdate: Record<string, unknown> = {
+        displayName: cleanDisplayName,
+        language: cleanLanguage,
+        avatarAccent: cleanAccent,
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (nextUsername) {
+        userUpdate.username = nextUsername;
+      }
+      if (verifiedEmail) {
+        userUpdate.email = verifiedEmail;
+      }
+      if (cleanPhotoUrl !== undefined) {
+        userUpdate.photoUrl = cleanPhotoUrl;
+      }
+
+      if (nextUsername) {
+        const nextUsernameRef = doc(db, 'usernames', nextUsername);
+        const nextUsernameSnap = await tx.get(nextUsernameRef);
+        if (nextUsernameSnap.exists()) {
+          const ownerUid = String((nextUsernameSnap.data() as Record<string, unknown>).uid || '');
+          if (ownerUid && ownerUid !== safeUid) {
+            throw new UsernameTakenError(nextUsername);
+          }
+        }
+
+        const dirPhoto =
+          cleanPhotoUrl !== undefined
+            ? cleanPhotoUrl
+            : sanitizeOptionalString(existingData?.photoUrl, 500);
+
+        if (nextUsernameSnap.exists()) {
+          const dirUpdate: Record<string, unknown> = {
+            displayName: cleanDisplayName,
+            displayNameLower: cleanDisplayName.toLowerCase(),
+            avatarAccent: cleanAccent,
+            lastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (dirPhoto) {
+            dirUpdate.photoUrl = dirPhoto;
+          }
+          tx.update(nextUsernameRef, dirUpdate);
+        } else {
+          const dirCreate: Record<string, unknown> = {
+            username: nextUsername,
+            uid: safeUid,
+            displayName: cleanDisplayName,
+            displayNameLower: cleanDisplayName.toLowerCase(),
+            avatarAccent: cleanAccent,
+            lastActiveAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (dirPhoto) {
+            dirCreate.photoUrl = dirPhoto;
+          }
+          tx.set(nextUsernameRef, dirCreate);
+        }
+
+        if (oldUsername && oldUsername !== nextUsername) {
+          const oldRef = doc(db, 'usernames', oldUsername);
+          const oldSnap = await tx.get(oldRef);
+          if (
+            oldSnap.exists() &&
+            String((oldSnap.data() as Record<string, unknown>).uid || '') === safeUid
+          ) {
+            tx.delete(oldRef);
+          }
+        }
+      }
+
+      tx.update(userRef, userUpdate);
+    });
+
+    return { username: resolvedUsername };
   } catch (error) {
+    if (isUsernameTakenError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function ensureUserHasUsername(profile: UserProfile): Promise<UserProfile> {
+  const safeUid = toSafeDocId(profile.uid);
+  const existingKey = profile.username ? normalizeUsernameKey(profile.username) : '';
+
+  // Fast path: verify existing username doc exists in directory
+  if (isValidUsernameKey(existingKey)) {
+    try {
+      const snap = await getDoc(doc(db, 'usernames', existingKey));
+      if (snap.exists() && String((snap.data() as Record<string, unknown>).uid || '') === safeUid) {
+        return { ...profile, username: existingKey };
+      }
+    } catch {
+      // Fall through to claim
+    }
+  }
+
+  const base = existingKey && isValidUsernameKey(existingKey)
+    ? existingKey
+    : suggestBaseUsername(profile.displayName, profile.email, safeUid);
+  const candidates = [
+    base,
+    `${base.slice(0, 25)}_${Math.floor(10 + Math.random() * 89)}`,
+    `${base.slice(0, 24)}_${Math.floor(100 + Math.random() * 899)}`,
+    `${base.slice(0, 23)}_${Math.floor(1000 + Math.random() * 8999)}`,
+    `u_${safeUid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+  ];
+
+  for (const candidate of candidates) {
+    if (!isValidUsernameKey(candidate)) continue;
+    try {
+      const res = await updateUserProfileIdentity(safeUid, {
+        displayName: profile.displayName,
+        username: candidate,
+        language: profile.language,
+        avatarAccent: profile.avatarAccent,
+        photoUrl: profile.photoUrl,
+      });
+      if (res.username) {
+        return { ...profile, username: res.username };
+      }
+    } catch (err) {
+      if (isUsernameTakenError(err)) continue;
+      console.error('Failed to auto-assign username:', err);
+      break;
+    }
+  }
+
+  return profile;
+}
+
+export async function checkUsernameAvailability(
+  rawUsername: string,
+  currentUid?: string,
+): Promise<{ normalized: string; valid: boolean; available: boolean }> {
+  const normalized = normalizeUsernameKey(rawUsername);
+  if (!isValidUsernameKey(normalized)) {
+    return { normalized, valid: false, available: false };
+  }
+  const snap = await getDoc(doc(db, 'usernames', normalized));
+  if (!snap.exists()) {
+    return { normalized, valid: true, available: true };
+  }
+  const ownerUid = String((snap.data() as Record<string, unknown>).uid || '');
+  return {
+    normalized,
+    valid: true,
+    available: Boolean(currentUid && ownerUid === toSafeDocId(currentUid)),
+  };
+}
+
+export async function searchUsersByUsername(
+  queryText: string,
+  excludeUid?: string,
+): Promise<UsernameDirectoryItem[]> {
+  const path = 'usernames';
+  const rawLower = queryText.trim().replace(/^@+/, '').toLowerCase();
+  const normalized = normalizeUsernameKey(queryText);
+  const safeExclude = excludeUid ? toSafeDocId(excludeUid) : '';
+
+  try {
+    const q = query(collection(db, 'usernames'), limit(100));
+    const snap = await getDocs(q);
+    const items: UsernameDirectoryItem[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const uid = typeof d.uid === 'string' ? d.uid : '';
+      const username = typeof d.username === 'string' ? d.username : docSnap.id;
+      if (!uid || !username) return;
+      if (safeExclude && uid === safeExclude) return;
+      const displayName = sanitizeDisplayName(String(d.displayName || username));
+      const displayNameLower =
+        typeof d.displayNameLower === 'string'
+          ? d.displayNameLower
+          : displayName.toLowerCase();
+
+      if (rawLower.length > 0) {
+        const matchesUsername =
+          username.includes(rawLower) || (normalized.length > 0 && username.includes(normalized));
+        const matchesName = displayNameLower.includes(rawLower);
+        if (!matchesUsername && !matchesName) return;
+      }
+
+      items.push({
+        username,
+        uid,
+        displayName,
+        avatarAccent: clampPalette(d.avatarAccent),
+        photoUrl: sanitizeOptionalString(d.photoUrl, 500) || undefined,
+        lastActiveAtMs: timestampToMs(d.lastActiveAt) || timestampToMs(d.updatedAt),
+      });
+    });
+
+    items.sort((a, b) => {
+      if (rawLower.length > 0) {
+        const aExact = a.username === normalized || a.username === rawLower ? 2 : a.username.startsWith(normalized || rawLower) ? 1 : 0;
+        const bExact = b.username === normalized || b.username === rawLower ? 2 : b.username.startsWith(normalized || rawLower) ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+      }
+      return (b.lastActiveAtMs ?? 0) - (a.lastActiveAtMs ?? 0);
+    });
+
+    return items.slice(0, 25);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function touchUsernameLastActive(username: string): Promise<void> {
+  const clean = normalizeUsernameKey(username);
+  if (!isValidUsernameKey(clean)) return;
+  try {
+    await updateDoc(doc(db, 'usernames', clean), {
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical presence heartbeat
   }
 }
 
@@ -1292,6 +1642,525 @@ export async function deleteAdminAnnouncement(announcementId: string): Promise<v
   const path = `announcements/${safeId}`;
   try {
     await deleteDoc(doc(db, 'announcements', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Cloud Listening History (/users/{userId}/history/{historyId}) ---
+export async function loadUserHistory(uid: string): Promise<ListeningHistoryItem[]> {
+  const safeUid = toSafeDocId(uid);
+  const path = `users/${safeUid}/history`;
+  try {
+    const q = query(
+      collection(db, 'users', safeUid, 'history'),
+      where('ownerId', '==', safeUid),
+      limit(40),
+    );
+    const snap = await getDocs(q);
+    const list: ListeningHistoryItem[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      if (typeof d.title !== 'string' || typeof d.url !== 'string') return;
+      list.push({
+        track: {
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          title: d.title,
+          artist: typeof d.artist === 'string' ? d.artist : '',
+          duration: typeof d.duration === 'number' ? d.duration : 0,
+          url: d.url,
+          artwork: typeof d.artwork === 'string' && d.artwork ? d.artwork : undefined,
+          source: d.source === 'url' ? 'url' : 'search',
+          isFullTrack: Boolean(d.isFullTrack),
+        },
+        playedAtMs: timestampToMs(d.playedAt) || Date.now(),
+      });
+    });
+    list.sort((a, b) => b.playedAtMs - a.playedAtMs);
+    return list.slice(0, 30);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveUserHistoryItem(uid: string, track: CosmicTrack): Promise<void> {
+  if (!track.url || track.source === 'file' || track.source === 'synth') return;
+  const safeUid = toSafeDocId(uid);
+  const safeHistId = toSafeDocId(track.id);
+  const path = `users/${safeUid}/history/${safeHistId}`;
+
+  const payload: Record<string, unknown> = {
+    id: safeHistId,
+    ownerId: safeUid,
+    title: (track.title || 'Unknown').trim().slice(0, 160) || 'Unknown',
+    artist: (track.artist || 'Unknown').trim().slice(0, 120) || 'Unknown',
+    duration: Math.max(0, Math.min(36000, Number.isFinite(track.duration) ? track.duration : 0)),
+    url: track.url.trim().slice(0, 1000),
+    source: track.source === 'url' ? 'url' : 'search',
+    isFullTrack: Boolean(track.isFullTrack),
+    playedAt: serverTimestamp(),
+  };
+
+  const art = sanitizeOptionalString(track.artwork, 1000);
+  if (art) {
+    payload.artwork = art;
+  }
+
+  try {
+    await setDoc(doc(db, 'users', safeUid, 'history', safeHistId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function clearUserHistoryCloud(uid: string): Promise<void> {
+  const safeUid = toSafeDocId(uid);
+  const path = `users/${safeUid}/history`;
+  try {
+    const q = query(
+      collection(db, 'users', safeUid, 'history'),
+      where('ownerId', '==', safeUid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    await Promise.allSettled(snap.docs.map((docSnap) => deleteDoc(docSnap.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Direct 1-on-1 Persistent Chats (/directChats/{chatId} + /messages/{messageId}) ---
+export function buildDirectChatId(uidA: string, uidB: string): string {
+  const [first, second] = [toSafeDocId(uidA), toSafeDocId(uidB)].sort();
+  return toSafeDocId(`dm_${first}_${second}`);
+}
+
+function parseParticipantProfiles(
+  raw: unknown,
+): Record<string, DirectChatParticipantSnapshot> {
+  const result: Record<string, DirectChatParticipantSnapshot> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const obj = val as Record<string, unknown>;
+    result[uid] = {
+      displayName: sanitizeDisplayName(String(obj.displayName || '')),
+      username: typeof obj.username === 'string' ? normalizeUsernameKey(obj.username) : '',
+      avatarAccent: clampPalette(obj.avatarAccent),
+      photoUrl: sanitizeOptionalString(obj.photoUrl, 500) || undefined,
+    };
+  }
+  return result;
+}
+
+function parseReadAtMap(raw: unknown): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+    const ms = timestampToMs(val);
+    if (ms > 0) result[uid] = ms;
+  }
+  return result;
+}
+
+function parseDirectChatDoc(id: string, d: Record<string, unknown>): DirectChat | null {
+  const rawIds = Array.isArray(d.participantIds) ? d.participantIds : [];
+  if (rawIds.length !== 2 || typeof rawIds[0] !== 'string' || typeof rawIds[1] !== 'string') {
+    return null;
+  }
+  return {
+    id: typeof d.id === 'string' && d.id ? d.id : id,
+    participantIds: [rawIds[0], rawIds[1]],
+    participantProfiles: parseParticipantProfiles(d.participantProfiles),
+    lastMessageText: sanitizeOptionalString(d.lastMessageText, 280),
+    lastMessageSenderId: sanitizeOptionalString(d.lastMessageSenderId, 128),
+    lastMessageAtMs: timestampToMs(d.lastMessageAt),
+    readAtMs: parseReadAtMap(d.readAt),
+    stealth: Boolean(d.stealth),
+    updatedAtMs: timestampToMs(d.updatedAt) || timestampToMs(d.createdAt),
+  };
+}
+
+export async function openOrCreateDirectChat(
+  me: UserProfile,
+  peer: UsernameDirectoryItem,
+): Promise<DirectChat> {
+  const myUid = toSafeDocId(me.uid);
+  const peerUid = toSafeDocId(peer.uid);
+  const chatId = buildDirectChatId(myUid, peerUid);
+  const path = `directChats/${chatId}`;
+  const sortedIds = [myUid, peerUid].sort() as [string, string];
+
+  const mySnapshot: Record<string, unknown> = {
+    displayName: sanitizeDisplayName(me.displayName),
+    username: me.username ? normalizeUsernameKey(me.username) : '',
+    avatarAccent: clampPalette(me.avatarAccent),
+  };
+  if (me.photoUrl) mySnapshot.photoUrl = sanitizeOptionalString(me.photoUrl, 500);
+
+  const peerSnapshot: Record<string, unknown> = {
+    displayName: sanitizeDisplayName(peer.displayName),
+    username: normalizeUsernameKey(peer.username),
+    avatarAccent: clampPalette(peer.avatarAccent),
+  };
+  if (peer.photoUrl) peerSnapshot.photoUrl = sanitizeOptionalString(peer.photoUrl, 500);
+
+  const chatRef = doc(db, 'directChats', chatId);
+  try {
+    const existingSnap = await getDoc(chatRef);
+    if (existingSnap.exists()) {
+      const parsed = parseDirectChatDoc(chatId, existingSnap.data() as Record<string, unknown>);
+      const updatePayload: Record<string, unknown> = {
+        [`participantProfiles.${myUid}`]: mySnapshot,
+        [`participantProfiles.${peerUid}`]: peerSnapshot,
+        updatedAt: serverTimestamp(),
+      };
+      if (isCurrentUserStealth()) {
+        updatePayload.stealth = true;
+      }
+      await updateDoc(chatRef, updatePayload).catch(() => {});
+      if (parsed) {
+        return {
+          ...parsed,
+          participantProfiles: {
+            ...parsed.participantProfiles,
+            [myUid]: {
+              displayName: String(mySnapshot.displayName),
+              username: String(mySnapshot.username),
+              avatarAccent: clampPalette(mySnapshot.avatarAccent),
+              photoUrl: me.photoUrl,
+            },
+            [peerUid]: {
+              displayName: String(peerSnapshot.displayName),
+              username: String(peerSnapshot.username),
+              avatarAccent: clampPalette(peerSnapshot.avatarAccent),
+              photoUrl: peer.photoUrl,
+            },
+          },
+        };
+      }
+    }
+
+    const createPayload = {
+      id: chatId,
+      participantIds: sortedIds,
+      participantProfiles: {
+        [myUid]: mySnapshot,
+        [peerUid]: peerSnapshot,
+      },
+      lastMessageText: '',
+      lastMessageSenderId: '',
+      readAt: {
+        [myUid]: serverTimestamp(),
+      },
+      stealth: isCurrentUserStealth(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(chatRef, createPayload);
+    return {
+      id: chatId,
+      participantIds: sortedIds,
+      participantProfiles: {
+        [myUid]: {
+          displayName: String(mySnapshot.displayName),
+          username: String(mySnapshot.username),
+          avatarAccent: clampPalette(mySnapshot.avatarAccent),
+          photoUrl: me.photoUrl,
+        },
+        [peerUid]: {
+          displayName: String(peerSnapshot.displayName),
+          username: String(peerSnapshot.username),
+          avatarAccent: clampPalette(peerSnapshot.avatarAccent),
+          photoUrl: peer.photoUrl,
+        },
+      },
+      lastMessageText: '',
+      lastMessageSenderId: '',
+      lastMessageAtMs: 0,
+      readAtMs: { [myUid]: Date.now() },
+      stealth: isCurrentUserStealth(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeMyDirectChats(
+  uid: string,
+  onChats: (chats: DirectChat[]) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const safeUid = toSafeDocId(uid);
+  const q = query(
+    collection(db, 'directChats'),
+    where('participantIds', 'array-contains', safeUid),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DirectChat[] = [];
+      snap.forEach((docSnap) => {
+        const parsed = parseDirectChatDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
+        if (parsed) list.push(parsed);
+      });
+      list.sort(
+        (a, b) =>
+          Math.max(b.lastMessageAtMs, b.updatedAtMs) -
+          Math.max(a.lastMessageAtMs, a.updatedAtMs),
+      );
+      onChats(list);
+    },
+    (error) => {
+      onError?.(error);
+    },
+  );
+}
+
+export function subscribeDirectChatMessages(
+  chatId: string,
+  onMessages: (messages: DirectChatMessage[]) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const safeChatId = toSafeDocId(chatId);
+  const q = query(
+    collection(db, 'directChats', safeChatId, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(80),
+  );
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: true },
+    (snap) => {
+      const seen = new Set<string>();
+      const list: DirectChatMessage[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const id = typeof d.id === 'string' && d.id ? d.id : docSnap.id;
+        if (seen.has(id)) return;
+        seen.add(id);
+        const text = sanitizeOptionalString(d.text, 500);
+        if (!text) return;
+        const pending = docSnap.metadata.hasPendingWrites;
+        list.push({
+          id,
+          chatId: safeChatId,
+          senderId: typeof d.senderId === 'string' ? d.senderId : '',
+          senderName: sanitizeDisplayName(String(d.senderName || '')),
+          senderUsername: typeof d.senderUsername === 'string' ? normalizeUsernameKey(d.senderUsername) : '',
+          avatarAccent: clampPalette(d.avatarAccent),
+          text,
+          stealth: Boolean(d.stealth),
+          reactions: parseMessageReactions(d.reactions),
+          createdAtMs: timestampToMs(d.createdAt) || Date.now(),
+          hasPendingWrites: pending,
+          deliveryStatus: pending ? 'sending' : 'sent',
+        });
+      });
+      list.reverse();
+      onMessages(list);
+    },
+    (error) => {
+      onError?.(error);
+    },
+  );
+}
+
+export async function sendDirectChatMessage(params: {
+  chatId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername: string;
+  avatarAccent: CosmicPaletteId;
+  text: string;
+  messageId?: string;
+}): Promise<string> {
+  const cleanText = params.text.trim().slice(0, 500);
+  if (!cleanText) return '';
+  const safeChatId = toSafeDocId(params.chatId);
+  const safeSenderId = toSafeDocId(params.senderId);
+  const msgId = toSafeDocId(
+    params.messageId || `dm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const path = `directChats/${safeChatId}/messages/${msgId}`;
+  const cleanUsername = normalizeUsernameKey(params.senderUsername).slice(0, 30);
+
+  try {
+    await setDoc(doc(db, 'directChats', safeChatId, 'messages', msgId), {
+      id: msgId,
+      chatId: safeChatId,
+      senderId: safeSenderId,
+      senderName: sanitizeDisplayName(params.senderName),
+      senderUsername: cleanUsername,
+      avatarAccent: clampPalette(params.avatarAccent),
+      text: cleanText,
+      stealth: isCurrentUserStealth(),
+      createdAt: serverTimestamp(),
+    });
+
+    const chatUpdate: Record<string, unknown> = {
+      lastMessageText: cleanText.slice(0, 280),
+      lastMessageSenderId: safeSenderId,
+      lastMessageAt: serverTimestamp(),
+      [`readAt.${safeSenderId}`]: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (isCurrentUserStealth()) {
+      chatUpdate.stealth = true;
+    }
+    await updateDoc(doc(db, 'directChats', safeChatId), chatUpdate);
+    return msgId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function markDirectChatRead(chatId: string, uid: string): Promise<void> {
+  const safeChatId = toSafeDocId(chatId);
+  const safeUid = toSafeDocId(uid);
+  const updatePayload: Record<string, unknown> = {
+    [`readAt.${safeUid}`]: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (isCurrentUserStealth()) {
+    updatePayload.stealth = true;
+  }
+  try {
+    await updateDoc(doc(db, 'directChats', safeChatId), updatePayload);
+  } catch {
+    // Non-fatal read receipt error
+  }
+}
+
+export async function toggleDirectMessageReaction(params: {
+  chatId: string;
+  messageId: string;
+  emoji: RoomMessageReactionEmoji;
+  userId: string;
+  currentReactions?: Partial<Record<RoomMessageReactionEmoji, string[]>>;
+}): Promise<void> {
+  if (!ALLOWED_MSG_EMOJIS.has(params.emoji)) return;
+  const safeChatId = toSafeDocId(params.chatId);
+  const safeMsgId = toSafeDocId(params.messageId);
+  const safeUid = toSafeDocId(params.userId);
+  const path = `directChats/${safeChatId}/messages/${safeMsgId}`;
+
+  const next: Record<string, string[]> = {};
+  if (params.currentReactions) {
+    for (const [key, uids] of Object.entries(params.currentReactions)) {
+      if (ALLOWED_MSG_EMOJIS.has(key as RoomMessageReactionEmoji) && Array.isArray(uids) && uids.length > 0) {
+        next[key] = Array.from(new Set(uids.slice(0, 50)));
+      }
+    }
+  }
+
+  const list = next[params.emoji] ?? [];
+  if (list.includes(safeUid)) {
+    const filtered = list.filter((u) => u !== safeUid);
+    if (filtered.length > 0) {
+      next[params.emoji] = filtered;
+    } else {
+      delete next[params.emoji];
+    }
+  } else {
+    next[params.emoji] = [...list, safeUid].slice(0, 50);
+  }
+
+  try {
+    await updateDoc(doc(db, 'directChats', safeChatId, 'messages', safeMsgId), {
+      reactions: next,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function loadAllDirectChatsForAdmin(): Promise<{
+  chats: DirectChat[];
+  messages: DirectChatMessage[];
+}> {
+  const path = 'directChats';
+  const canSeeStealth = isCurrentUserStealthObserver();
+  try {
+    const chatsQuery = canSeeStealth
+      ? query(collection(db, 'directChats'), limit(40))
+      : query(collection(db, 'directChats'), where('stealth', '==', false), limit(40));
+    const chatsSnap = await getDocs(chatsQuery);
+    const chats: DirectChat[] = [];
+    chatsSnap.forEach((docSnap) => {
+      const parsed = parseDirectChatDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
+      if (!parsed) return;
+      if (!canSeeStealth && parsed.stealth) return;
+      chats.push(parsed);
+    });
+    chats.sort(
+      (a, b) =>
+        Math.max(b.lastMessageAtMs, b.updatedAtMs) -
+        Math.max(a.lastMessageAtMs, a.updatedAtMs),
+    );
+
+    const perChatMessages = await Promise.all(
+      chats.map(async (chat) => {
+        try {
+          const msgQuery = canSeeStealth
+            ? query(
+                collection(db, 'directChats', chat.id, 'messages'),
+                orderBy('createdAt', 'desc'),
+                limit(60),
+              )
+            : query(
+                collection(db, 'directChats', chat.id, 'messages'),
+                where('stealth', '==', false),
+                limit(60),
+              );
+          const msgSnap = await getDocs(msgQuery);
+          const list: DirectChatMessage[] = [];
+          msgSnap.forEach((docSnap) => {
+            const d = docSnap.data() as Record<string, unknown>;
+            if (!canSeeStealth && d.stealth === true) return;
+            const text = sanitizeOptionalString(d.text, 500);
+            if (!text) return;
+            list.push({
+              id: typeof d.id === 'string' && d.id ? d.id : docSnap.id,
+              chatId: chat.id,
+              senderId: typeof d.senderId === 'string' ? d.senderId : '',
+              senderName: sanitizeDisplayName(String(d.senderName || '')),
+              senderUsername: typeof d.senderUsername === 'string' ? normalizeUsernameKey(d.senderUsername) : '',
+              avatarAccent: clampPalette(d.avatarAccent),
+              text,
+              stealth: Boolean(d.stealth),
+              reactions: parseMessageReactions(d.reactions),
+              createdAtMs: timestampToMs(d.createdAt),
+            });
+          });
+          return list;
+        } catch {
+          return [] as DirectChatMessage[];
+        }
+      }),
+    );
+
+    const allMessages = perChatMessages
+      .flat()
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return { chats, messages: allMessages };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteDirectChatMessageForAdmin(
+  chatId: string,
+  messageId: string,
+): Promise<void> {
+  const safeChatId = toSafeDocId(chatId);
+  const safeMsgId = toSafeDocId(messageId);
+  const path = `directChats/${safeChatId}/messages/${safeMsgId}`;
+  try {
+    await deleteDoc(doc(db, 'directChats', safeChatId, 'messages', safeMsgId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

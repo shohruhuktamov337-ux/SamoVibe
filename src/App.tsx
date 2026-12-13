@@ -12,35 +12,37 @@ import {
   CosmicEffectsOverlay,
   type FloatingReactionBurst,
 } from './components/CosmicEffectsOverlay';
-import { ListeningRoomModal } from './components/ListeningRoomModal';
+import { DirectChatModal } from './components/DirectChatModal';
 import { ProfileModal } from './components/ProfileModal';
 import { UniverseViewport } from './components/UniverseViewport';
 import {
   auth,
-  createListeningRoom,
+  clearUserHistoryCloud,
   createUserProfile,
   deleteUserFavorite,
   deleteUserPlaylist,
-  fetchListeningRoom,
+  ensureUserHasUsername,
   isAdminUser,
-  loadActiveAnnouncements,
+  isUsernameTakenError,
   loadUserFavorites,
+  loadUserHistory,
   loadUserPlaylists,
   loadUserProfile,
   logActivityEvent,
+  markDirectChatRead,
+  openOrCreateDirectChat,
   saveUserFavorite,
+  saveUserHistoryItem,
   saveUserPlaylist,
-  sendRoomChatMessage,
-  sendRoomReaction,
+  sendDirectChatMessage,
   signInWithGoogle,
   signOutUser,
-  subscribeListeningRoom,
-  subscribeRoomChatMessages,
-  subscribeRoomReactions,
-  syncListeningRoomState,
+  subscribeDirectChatMessages,
+  subscribeMyDirectChats,
   syncUserPreferences,
   toSafeDocId,
-  toggleRoomMessageReaction,
+  toggleDirectMessageReaction,
+  touchUsernameLastActive,
   updateUserActivity,
   updateUserPlaylistTracks,
   updateUserProfileIdentity,
@@ -55,7 +57,6 @@ import {
 } from './services/musicApi';
 import type {
   ActivityActionType,
-  AdminAnnouncement,
   AppLanguage,
   AudioAnalysisData,
   AudioFxSettings,
@@ -63,14 +64,15 @@ import type {
   ChatBackgroundId,
   CosmicPaletteId,
   CosmicTrack,
+  DirectChat,
+  DirectChatMessage,
   ListeningHistoryItem,
-  ListeningRoom,
   LyricLine,
   RoomChatMessage,
   RoomMessageReactionEmoji,
-  RoomReactionEmoji,
   SearchTrackItem,
   UserActivityStatus,
+  UsernameDirectoryItem,
   UserPlaylist,
   UserProfile,
   VisualFxSettings,
@@ -91,7 +93,7 @@ const PREFS_KEY = 'koinot_sadosi_prefs_v1';
 const FAVORITES_KEY = 'koinot_sadosi_favorites_v1';
 const PLAYLISTS_KEY = 'koinot_sadosi_playlists_v1';
 const HISTORY_KEY = 'koinot_sadosi_history_v1';
-const DISMISSED_ANN_KEY = 'koinot_sadosi_dismissed_ann_v1';
+const PROFILE_CACHE_PREFIX = 'koinot_sadosi_profile_v1_';
 
 interface SavedPrefs {
   language?: AppLanguage;
@@ -142,6 +144,15 @@ function loadFavorites(): CosmicTrack[] {
   }
 }
 
+function saveFavoritesLocal(list: CosmicTrack[]): void {
+  try {
+    const persistable = list.filter((t) => t.source !== 'file');
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(persistable));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function loadLocalPlaylists(): UserPlaylist[] {
   try {
     const raw = localStorage.getItem(PLAYLISTS_KEY);
@@ -168,15 +179,65 @@ function loadLocalHistory(): ListeningHistoryItem[] {
   }
 }
 
-function loadDismissedAnnouncementIds(): string[] {
+function saveHistoryLocal(list: ListeningHistoryItem[]): void {
   try {
-    const raw = localStorage.getItem(DISMISSED_ANN_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as string[];
-    return Array.isArray(parsed) ? parsed : [];
+    const persistable = list
+      .filter((item) => item.track && item.track.source !== 'file')
+      .slice(0, 30);
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(persistable));
   } catch {
-    return [];
+    // Ignore storage quota errors
   }
+}
+
+function loadCachedProfile(uid: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    return parsed && parsed.uid === uid && parsed.displayName ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedProfile(uid: string, profile: UserProfile): void {
+  try {
+    localStorage.setItem(`${PROFILE_CACHE_PREFIX}${uid}`, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function mergeTracksBySafeId(primary: CosmicTrack[], secondary: CosmicTrack[]): CosmicTrack[] {
+  const seen = new Set<string>();
+  const merged: CosmicTrack[] = [];
+  for (const t of [...primary, ...secondary]) {
+    if (!t || !t.id || !t.title || t.source === 'file') continue;
+    const key = toSafeDocId(t.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(t);
+  }
+  return merged.slice(0, 50);
+}
+
+function mergeHistoryBySafeId(
+  primary: ListeningHistoryItem[],
+  secondary: ListeningHistoryItem[],
+): ListeningHistoryItem[] {
+  const map = new Map<string, ListeningHistoryItem>();
+  for (const item of [...primary, ...secondary]) {
+    if (!item?.track?.id || item.track.source === 'file') continue;
+    const key = toSafeDocId(item.track.id);
+    const prev = map.get(key);
+    if (!prev || item.playedAtMs > prev.playedAtMs) {
+      map.set(key, item);
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.playedAtMs - a.playedAtMs)
+    .slice(0, 30);
 }
 
 function cleanTrackTitle(filename: string, fallback: string): string {
@@ -308,6 +369,7 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   const [lastActionText, setLastActionText] = useState<string>('');
 
   const isAdmin = isAdminUser(firebaseUser);
@@ -348,9 +410,9 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // New Features State: Audio FX Studio, Visual FX, Sleep Timer, Playlists, History, Listening Rooms, Announcements
+  // Audio FX Studio, Visual FX, Sleep Timer, Playlists, History, Direct Chat
   const [studioModalOpen, setStudioModalOpen] = useState(false);
-  const [roomModalOpen, setRoomModalOpen] = useState(false);
+  const [chatModalOpen, setChatModalOpen] = useState(false);
   const [audioFx, setAudioFx] = useState<AudioFxSettings>(() => ({
     ...DEFAULT_AUDIO_FX,
     eqGains: [...DEFAULT_AUDIO_FX.eqGains] as [number, number, number, number, number],
@@ -362,12 +424,12 @@ export default function App() {
   const [sleepSecondsLeft, setSleepSecondsLeft] = useState<number | null>(null);
   const [playlists, setPlaylists] = useState<UserPlaylist[]>(() => loadLocalPlaylists());
   const [history, setHistory] = useState<ListeningHistoryItem[]>(() => loadLocalHistory());
-  const [activeRoom, setActiveRoom] = useState<ListeningRoom | null>(null);
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [roomBusy, setRoomBusy] = useState(false);
-  const [roomError, setRoomError] = useState<string | null>(null);
-  const [roomMessages, setRoomMessages] = useState<RoomChatMessage[]>([]);
-  const [roomChatSending, setRoomChatSending] = useState(false);
+  const [directChats, setDirectChats] = useState<DirectChat[]>([]);
+  const [activeDirectChatId, setActiveDirectChatId] = useState<string | null>(null);
+  const [directMessages, setDirectMessages] = useState<DirectChatMessage[]>([]);
+  const [pendingDirectMessages, setPendingDirectMessages] = useState<DirectChatMessage[]>([]);
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [chatBg, setChatBg] = useState<ChatBackgroundId>(() => {
     try {
       const saved = localStorage.getItem('koinot_chat_bg');
@@ -385,24 +447,22 @@ export default function App() {
     }
     return 'nebula';
   });
-  const [reactionBurst, setReactionBurst] = useState<FloatingReactionBurst | null>(null);
-  const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
-  const [dismissedAnnIds, setDismissedAnnIds] = useState<string[]>(() =>
-    loadDismissedAnnouncementIds(),
-  );
+  const [reactionBurst] = useState<FloatingReactionBurst | null>(null);
 
   const objectUrlsRef = useRef<string[]>([]);
   const engineRef = useRef<CosmicAudioEngine | null>(null);
   const lastAudioAnalysisRef = useRef<AudioAnalysisData | null>(null);
-  const lastRoomSyncSigRef = useRef<string>('');
-  const seenReactionIdsRef = useRef<Set<string>>(new Set());
-  const roomReactionsBootedRef = useRef<boolean>(false);
+  const lastReadMarkedRef = useRef<string>('');
   const lastSyncedPrefsRef = useRef<string>('');
   const lastSyncedActivityRef = useRef<string>('');
   const languageRef = useRef<AppLanguage>(language);
   languageRef.current = language;
   const favoritesRef = useRef(favorites);
   favoritesRef.current = favorites;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
   const userProfileRef = useRef(userProfile);
@@ -446,7 +506,7 @@ export default function App() {
     [tracks, favorites, currentTrackId],
   );
 
-  // Hydrate recommended Sweater Weather stream on startup
+  // Hydrate recommended Sweater Weather stream on startup (and patch any saved favorite/history entry missing URL)
   useEffect(() => {
     let active = true;
     void resolveRecommendedSweaterWeather().then((resolved) => {
@@ -456,6 +516,26 @@ export default function App() {
           t.id === 'recommended-sweater-weather' ? { ...t, ...resolved } : t,
         ),
       );
+      setFavorites((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.id === 'recommended-sweater-weather' && !t.url && resolved.url) {
+            changed = true;
+            return { ...t, ...resolved };
+          }
+          return t;
+        });
+        if (changed) {
+          saveFavoritesLocal(next);
+          const u = firebaseUserRef.current;
+          const patched = next.find((t) => t.id === 'recommended-sweater-weather');
+          if (u && patched?.url) {
+            void saveUserFavorite(u.uid, patched).catch(() => {});
+          }
+          return next;
+        }
+        return prev;
+      });
       if (stateRef.current.currentTrackId === 'recommended-sweater-weather' && resolved.duration) {
         setDuration(resolved.duration);
       }
@@ -491,7 +571,27 @@ export default function App() {
     [],
   );
 
-  // Listen to Firebase Auth state and hydrate cloud profile & favorites
+  const recordPlayedTrack = useCallback((track: CosmicTrack) => {
+    if (!track || !track.id || track.source === 'file') return;
+    const safeTargetId = toSafeDocId(track.id);
+    const now = Date.now();
+    setHistory((prev) => {
+      const filtered = prev.filter(
+        (item) => item.track.id !== track.id && toSafeDocId(item.track.id) !== safeTargetId,
+      );
+      const next = [{ track, playedAtMs: now }, ...filtered].slice(0, 30);
+      saveHistoryLocal(next);
+      return next;
+    });
+    const user = firebaseUserRef.current;
+    if (user && track.url && track.source !== 'synth') {
+      void saveUserHistoryItem(user.uid, track).catch((err) => {
+        console.error('Failed to save history to cloud:', err);
+      });
+    }
+  }, []);
+
+  // Listen to Firebase Auth state and hydrate cloud profile, favorites, history & playlists without wiping local data
   useEffect(() => {
     let seq = 0;
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -501,54 +601,147 @@ export default function App() {
         setUserProfile(null);
         setIsOnboardingProfile(false);
         setAdminPanelOpen(false);
+        setDirectChats([]);
+        setActiveDirectChatId(null);
+        setDirectMessages([]);
+        setPendingDirectMessages([]);
         lastSyncedPrefsRef.current = '';
         lastSyncedActivityRef.current = '';
         setFavorites(loadFavorites());
+        setHistory(loadLocalHistory());
+        setPlaylists(loadLocalPlaylists());
         setAuthReady(true);
         return;
       }
 
       setFirebaseUser(user);
       setAuthError(null);
+      setProfileSaveError(null);
+
+      // Immediate optimistic profile hydration from per-UID localStorage cache so refresh never flickers empty
+      const cached = loadCachedProfile(user.uid);
+      if (cached) {
+        setUserProfile(cached);
+        setLanguage(cached.language);
+        setPaletteId(cached.paletteId);
+        setCameraView(cached.cameraView);
+        setAutoPalette(cached.autoPalette);
+        setLyricsEnabled(cached.lyricsEnabled);
+        setVolume(cached.volume);
+        engineRef.current?.setVolume(cached.volume);
+        moodRef.current.activePalette = cached.paletteId;
+      }
+
       void (async () => {
         try {
           const existing = await loadUserProfile(user.uid);
           if (currentSeq !== seq) return;
 
           if (existing) {
-            setUserProfile(existing);
+            // Ensure existing user has a unique searchable @username in /usernames/{key}
+            const hydrated = await ensureUserHasUsername(existing);
+            if (currentSeq !== seq) return;
+
+            setUserProfile(hydrated);
+            saveCachedProfile(user.uid, hydrated);
             setIsOnboardingProfile(false);
-            setLanguage(existing.language);
-            setPaletteId(existing.paletteId);
-            setCameraView(existing.cameraView);
-            setAutoPalette(existing.autoPalette);
-            setLyricsEnabled(existing.lyricsEnabled);
-            setVolume(existing.volume);
-            engineRef.current?.setVolume(existing.volume);
-            moodRef.current.activePalette = existing.paletteId;
+            setLanguage(hydrated.language);
+            setPaletteId(hydrated.paletteId);
+            setCameraView(hydrated.cameraView);
+            setAutoPalette(hydrated.autoPalette);
+            setLyricsEnabled(hydrated.lyricsEnabled);
+            setVolume(hydrated.volume);
+            engineRef.current?.setVolume(hydrated.volume);
+            moodRef.current.activePalette = hydrated.paletteId;
             lastSyncedPrefsRef.current = buildPrefsSyncKey({
-              language: existing.language,
-              paletteId: existing.paletteId,
-              cameraView: existing.cameraView,
-              autoPalette: existing.autoPalette,
-              lyricsEnabled: existing.lyricsEnabled,
-              volume: existing.volume,
+              language: hydrated.language,
+              paletteId: hydrated.paletteId,
+              cameraView: hydrated.cameraView,
+              autoPalette: hydrated.autoPalette,
+              lyricsEnabled: hydrated.lyricsEnabled,
+              volume: hydrated.volume,
             });
 
-            const [cloudFavs, cloudPlaylists] = await Promise.all([
-              loadUserFavorites(user.uid),
-              loadUserPlaylists(user.uid).catch(() => loadLocalPlaylists()),
+            const [cloudFavs, cloudHistory, cloudPlaylists] = await Promise.all([
+              loadUserFavorites(user.uid).catch((err) => {
+                console.error('Failed to load cloud favorites:', err);
+                return null;
+              }),
+              loadUserHistory(user.uid).catch((err) => {
+                console.error('Failed to load cloud history:', err);
+                return null;
+              }),
+              loadUserPlaylists(user.uid).catch((err) => {
+                console.error('Failed to load cloud playlists:', err);
+                return null;
+              }),
             ]);
             if (currentSeq !== seq) return;
-            setFavorites(cloudFavs);
-            setPlaylists(cloudPlaylists);
+
+            // Merge cloud & local favorites (never wipe unsynced local favorites on refresh!)
+            if (cloudFavs !== null) {
+              const localFavs = favoritesRef.current;
+              const cloudFavKeys = new Set(cloudFavs.map((f) => toSafeDocId(f.id)));
+              const mergedFavs = mergeTracksBySafeId(cloudFavs, localFavs);
+              setFavorites(mergedFavs);
+              saveFavoritesLocal(mergedFavs);
+
+              const unsyncedFavs = localFavs.filter(
+                (f) =>
+                  f.source !== 'file' &&
+                  f.source !== 'synth' &&
+                  Boolean(f.url) &&
+                  !cloudFavKeys.has(toSafeDocId(f.id)),
+              );
+              if (unsyncedFavs.length > 0) {
+                void Promise.allSettled(
+                  unsyncedFavs.slice(0, 30).map((f) => saveUserFavorite(user.uid, f)),
+                );
+              }
+            }
+
+            // Merge cloud & local listening history (never wipe unsynced local history on refresh!)
+            if (cloudHistory !== null) {
+              const localHist = historyRef.current;
+              const cloudHistKeys = new Set(cloudHistory.map((h) => toSafeDocId(h.track.id)));
+              const mergedHist = mergeHistoryBySafeId(cloudHistory, localHist);
+              setHistory(mergedHist);
+              saveHistoryLocal(mergedHist);
+
+              const unsyncedHist = localHist.filter(
+                (h) =>
+                  h.track.source !== 'file' &&
+                  h.track.source !== 'synth' &&
+                  Boolean(h.track.url) &&
+                  !cloudHistKeys.has(toSafeDocId(h.track.id)),
+              );
+              if (unsyncedHist.length > 0) {
+                void Promise.allSettled(
+                  unsyncedHist.slice(0, 20).map((h) => saveUserHistoryItem(user.uid, h.track)),
+                );
+              }
+            }
+
+            // Merge cloud & local playlists
+            if (cloudPlaylists !== null) {
+              const localPls = playlistsRef.current;
+              const cloudPlIds = new Set(cloudPlaylists.map((p) => p.id));
+              const extraLocalPls = localPls.filter((p) => !cloudPlIds.has(p.id));
+              const mergedPls = [...cloudPlaylists, ...extraLocalPls];
+              setPlaylists(mergedPls);
+              if (extraLocalPls.length > 0) {
+                void Promise.allSettled(
+                  extraLocalPls.slice(0, 10).map((pl) => saveUserPlaylist(user.uid, pl)),
+                );
+              }
+            }
 
             void logActivityEvent({
               uid: user.uid,
-              displayName: existing.displayName,
+              displayName: hydrated.displayName,
               actionType: 'sign_in',
-              detail: user.email || existing.displayName,
-              language: existing.language,
+              detail: user.email || hydrated.displayName,
+              language: hydrated.language,
             }).catch(() => {});
           } else {
             setUserProfile(null);
@@ -572,8 +765,9 @@ export default function App() {
     };
   }, []);
 
-  // Debounced live activity presence sync for Admin Panel monitoring
+  // Debounced live activity presence sync for Admin Panel monitoring & online chat status
   const activeProfileUid = userProfile?.uid ?? null;
+  const activeProfileUsername = userProfile?.username ?? null;
   useEffect(() => {
     if (!authReady || !firebaseUser || !activeProfileUid) return;
 
@@ -582,12 +776,8 @@ export default function App() {
       : isPlaying
         ? 'listening'
         : 'idle';
-    const trackTitle = isMicActive
-      ? ''
-      : currentTrack?.title ?? '';
-    const trackArtist = isMicActive
-      ? ''
-      : currentTrack?.artist ?? '';
+    const trackTitle = isMicActive ? '' : currentTrack?.title ?? '';
+    const trackArtist = isMicActive ? '' : currentTrack?.artist ?? '';
     const payload = {
       activityStatus,
       currentTrackTitle: trackTitle,
@@ -603,6 +793,9 @@ export default function App() {
       void updateUserActivity(firebaseUser.uid, payload)
         .then(() => {
           lastSyncedActivityRef.current = key;
+          if (activeProfileUsername) {
+            void touchUsernameLastActive(activeProfileUsername);
+          }
         })
         .catch((err) => {
           console.error('Failed to update user activity:', err);
@@ -614,6 +807,7 @@ export default function App() {
     authReady,
     firebaseUser,
     activeProfileUid,
+    activeProfileUsername,
     isMicActive,
     isPlaying,
     currentTrack?.title,
@@ -642,19 +836,20 @@ export default function App() {
       void syncUserPreferences(firebaseUser.uid, prefsPayload)
         .then(() => {
           lastSyncedPrefsRef.current = nextKey;
-          setUserProfile((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  language: prefsPayload.language,
-                  paletteId: prefsPayload.paletteId,
-                  cameraView: prefsPayload.cameraView,
-                  autoPalette: prefsPayload.autoPalette,
-                  lyricsEnabled: prefsPayload.lyricsEnabled,
-                  volume: prefsPayload.volume,
-                }
-              : prev,
-          );
+          setUserProfile((prev) => {
+            if (!prev) return prev;
+            const nextProfile: UserProfile = {
+              ...prev,
+              language: prefsPayload.language,
+              paletteId: prefsPayload.paletteId,
+              cameraView: prefsPayload.cameraView,
+              autoPalette: prefsPayload.autoPalette,
+              lyricsEnabled: prefsPayload.lyricsEnabled,
+              volume: prefsPayload.volume,
+            };
+            saveCachedProfile(firebaseUser.uid, nextProfile);
+            return nextProfile;
+          });
         })
         .catch((err) => {
           console.error('Failed to sync preferences:', err);
@@ -695,12 +890,7 @@ export default function App() {
   }, [language, paletteId, cameraView, volume, autoPalette, lyricsEnabled, visualFx]);
 
   useEffect(() => {
-    try {
-      const persistable = favorites.filter((t) => t.source !== 'file');
-      localStorage.setItem(FAVORITES_KEY, JSON.stringify(persistable));
-    } catch {
-      // Ignore storage quota errors
-    }
+    saveFavoritesLocal(favorites);
   }, [favorites]);
 
   useEffect(() => {
@@ -712,30 +902,13 @@ export default function App() {
   }, [playlists]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 30)));
-    } catch {
-      // Ignore storage quota errors
-    }
+    saveHistoryLocal(history);
   }, [history]);
 
   // Apply Audio FX changes to Web Audio engine
   useEffect(() => {
     engineRef.current?.setAudioFx(audioFx);
   }, [audioFx]);
-
-  // Load active Admin broadcast announcements on startup & when refreshed
-  const refreshAnnouncements = useCallback(() => {
-    void loadActiveAnnouncements()
-      .then((list) => setAnnouncements(list))
-      .catch(() => {
-        // Announcements are optional; fail silently when offline
-      });
-  }, []);
-
-  useEffect(() => {
-    refreshAnnouncements();
-  }, [refreshAnnouncements]);
 
   // Sleep Timer countdown with smooth 15-second fade-out and auto-pause
   useEffect(() => {
@@ -951,16 +1124,11 @@ export default function App() {
             ? `${playableTrack.title} — ${playableTrack.artist}`
             : playableTrack.title,
         );
-        if (playableTrack.source !== 'file') {
-          setHistory((prev) => {
-            const filtered = prev.filter((item) => item.track.id !== playableTrack.id);
-            return [{ track: playableTrack, playedAtMs: Date.now() }, ...filtered].slice(0, 30);
-          });
-        }
+        recordPlayedTrack(playableTrack);
       }
       setIsPlaying(ok);
     }
-  }, [recordActivity]);
+  }, [recordActivity, recordPlayedTrack]);
 
   const handleTrackEnded = useCallback(() => {
     const { tracks: list, currentTrackId: activeId, isRepeat: repeat, isShuffle: shuffle } =
@@ -1103,14 +1271,24 @@ export default function App() {
       if (resumed) {
         setErrorMessage(null);
         setIsPlaying(true);
+        recordPlayedTrack(currentTrack);
         return;
       }
     }
 
     const ok = await engine.playTrack(currentTrack, currentTime);
-    if (ok) setErrorMessage(null);
+    if (ok) {
+      setErrorMessage(null);
+      recordActivity(
+        'play_track',
+        currentTrack.artist
+          ? `${currentTrack.title} — ${currentTrack.artist}`
+          : currentTrack.title,
+      );
+      recordPlayedTrack(currentTrack);
+    }
     setIsPlaying(ok);
-  }, [currentTrack, currentTime, isMicActive, isPlaying, playSpecificTrack]);
+  }, [currentTrack, currentTime, isMicActive, isPlaying, playSpecificTrack, recordActivity, recordPlayedTrack]);
 
   const handlePrevTrack = useCallback(() => {
     if (tracks.length === 0) return;
@@ -1426,28 +1604,22 @@ export default function App() {
     );
 
     setFavorites((prev) => {
-      if (exists) {
-        return prev.filter(
-          (f) => f.id !== track.id && toSafeDocId(f.id) !== safeTargetId,
-        );
-      }
-      return [track, ...prev];
+      const next = exists
+        ? prev.filter(
+            (f) => f.id !== track.id && toSafeDocId(f.id) !== safeTargetId,
+          )
+        : [track, ...prev];
+      saveFavoritesLocal(next);
+      return next;
     });
 
     const activeUser = firebaseUserRef.current;
-    const activeProfile = userProfileRef.current;
-    if (
-      activeUser &&
-      activeProfile &&
-      track.source !== 'file' &&
-      track.source !== 'synth' &&
-      track.url
-    ) {
+    if (activeUser && track.source !== 'file' && track.source !== 'synth') {
       if (exists) {
         void deleteUserFavorite(activeUser.uid, track.id).catch((err) => {
           console.error('Failed to delete favorite from cloud:', err);
         });
-      } else {
+      } else if (track.url) {
         void saveUserFavorite(activeUser.uid, track).catch((err) => {
           console.error('Failed to save favorite to cloud:', err);
         });
@@ -1455,6 +1627,17 @@ export default function App() {
           'add_favorite',
           track.artist ? `${track.title} — ${track.artist}` : track.title,
         );
+      } else if (track.id === 'recommended-sweater-weather') {
+        void resolveRecommendedSweaterWeather().then((resolved) => {
+          if (!resolved?.url) return;
+          const fullTrack: CosmicTrack = { ...track, ...resolved };
+          setFavorites((prev) => {
+            const patched = prev.map((f) => (f.id === track.id ? fullTrack : f));
+            saveFavoritesLocal(patched);
+            return patched;
+          });
+          void saveUserFavorite(activeUser.uid, fullTrack).catch(() => {});
+        });
       }
     }
   }, [recordActivity]);
@@ -1510,11 +1693,13 @@ export default function App() {
   const handleSaveProfile = useCallback(
     async (data: {
       displayName: string;
+      username: string;
       language: AppLanguage;
       avatarAccent: CosmicPaletteId;
     }): Promise<boolean> => {
       setLanguage(data.language);
       setAuthError(null);
+      setProfileSaveError(null);
       const user = firebaseUserRef.current;
       if (!user) return false;
 
@@ -1526,6 +1711,7 @@ export default function App() {
           const created = await createUserProfile(user.uid, {
             email: user.email ?? undefined,
             displayName: data.displayName,
+            username: data.username,
             language: data.language,
             avatarAccent: data.avatarAccent,
             photoUrl: user.photoURL ?? undefined,
@@ -1537,6 +1723,7 @@ export default function App() {
             favoritesCount: favoritesRef.current.length,
           });
           setUserProfile(created);
+          saveCachedProfile(user.uid, created);
           setIsOnboardingProfile(false);
           lastSyncedPrefsRef.current = buildPrefsSyncKey({
             language: created.language,
@@ -1547,13 +1734,21 @@ export default function App() {
             volume: created.volume,
           });
 
-          // Migrate any guest local favorites into the newly created profile
-          const localToSync = favoritesRef.current.filter(
+          // Migrate any guest local favorites & history into the newly created profile
+          const localFavsToSync = favoritesRef.current.filter(
             (item) => item.source !== 'file' && item.source !== 'synth' && Boolean(item.url),
           );
-          if (localToSync.length > 0) {
+          if (localFavsToSync.length > 0) {
             void Promise.allSettled(
-              localToSync.slice(0, 50).map((item) => saveUserFavorite(user.uid, item)),
+              localFavsToSync.slice(0, 50).map((item) => saveUserFavorite(user.uid, item)),
+            );
+          }
+          const localHistToSync = historyRef.current.filter(
+            (item) => item.track.source !== 'file' && item.track.source !== 'synth' && Boolean(item.track.url),
+          );
+          if (localHistToSync.length > 0) {
+            void Promise.allSettled(
+              localHistToSync.slice(0, 30).map((item) => saveUserHistoryItem(user.uid, item.track)),
             );
           }
 
@@ -1568,24 +1763,27 @@ export default function App() {
           return true;
         }
 
-        await updateUserProfileIdentity(user.uid, {
+        const updatedRes = await updateUserProfileIdentity(user.uid, {
           displayName: data.displayName,
+          username: data.username,
           language: data.language,
           avatarAccent: data.avatarAccent,
           photoUrl: user.photoURL ?? existing.photoUrl,
         });
-        setUserProfile((prev) =>
-          prev
-            ? {
-                ...prev,
-                email: user.email ?? prev.email,
-                displayName: data.displayName,
-                language: data.language,
-                avatarAccent: data.avatarAccent,
-                photoUrl: user.photoURL ?? prev.photoUrl,
-              }
-            : prev,
-        );
+        setUserProfile((prev) => {
+          if (!prev) return prev;
+          const nextProfile: UserProfile = {
+            ...prev,
+            email: user.email ?? prev.email,
+            displayName: data.displayName,
+            username: updatedRes.username ?? data.username,
+            language: data.language,
+            avatarAccent: data.avatarAccent,
+            photoUrl: user.photoURL ?? prev.photoUrl,
+          };
+          saveCachedProfile(user.uid, nextProfile);
+          return nextProfile;
+        });
         lastSyncedPrefsRef.current = buildPrefsSyncKey({
           language: data.language,
           paletteId,
@@ -1597,7 +1795,13 @@ export default function App() {
         return true;
       } catch (err) {
         console.error('Profile save failed:', err);
-        setErrorMessage(tRef.current.errorProfileSaveFailed);
+        if (isUsernameTakenError(err)) {
+          setProfileSaveError(tRef.current.profileUsernameTaken);
+        } else if (err instanceof Error && err.message === 'INVALID_USERNAME') {
+          setProfileSaveError(tRef.current.profileUsernameInvalid);
+        } else {
+          setProfileSaveError(tRef.current.errorProfileSaveFailed);
+        }
         return false;
       } finally {
         setIsSavingProfile(false);
@@ -1611,6 +1815,7 @@ export default function App() {
       await signOutUser();
       setProfileModalOpen(false);
       setAdminPanelOpen(false);
+      setChatModalOpen(false);
     } catch (err) {
       console.error('Sign out failed:', err);
     }
@@ -1729,126 +1934,209 @@ export default function App() {
     [playSpecificTrack],
   );
 
-  const isRoomHost = Boolean(activeRoom && firebaseUser && activeRoom.hostUid === firebaseUser.uid);
-
-  const handleCreateRoom = useCallback(async () => {
+  const handleClearHistory = useCallback(() => {
+    setHistory([]);
+    saveHistoryLocal([]);
     const user = firebaseUserRef.current;
-    const profile = userProfileRef.current;
-    if (!user || !profile) {
-      setRoomError(tRef.current.roomSignInRequired);
-      return;
-    }
-    setRoomBusy(true);
-    setRoomError(null);
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    try {
-      const created = await createListeningRoom({
-        roomCode: code,
-        hostUid: user.uid,
-        hostName: profile.displayName,
-        paletteId,
-        isPlaying,
-        positionSec: currentTime,
-        track: currentTrack,
+    if (user) {
+      void clearUserHistoryCloud(user.uid).catch((err) => {
+        console.error('Failed to clear cloud history:', err);
       });
-      setActiveRoom(created);
-      setActiveRoomId(created.id);
-      recordActivity('join_room', created.id);
-    } catch (err) {
-      console.error('Failed to create listening room:', err);
-      setRoomError(tRef.current.errorAudioPlayback);
-    } finally {
-      setRoomBusy(false);
-    }
-  }, [paletteId, isPlaying, currentTime, currentTrack, recordActivity]);
-
-  const handleJoinRoom = useCallback(
-    async (rawCode: string) => {
-      const user = firebaseUserRef.current;
-      if (!user) {
-        setRoomError(tRef.current.roomSignInRequired);
-        return;
-      }
-      setRoomBusy(true);
-      setRoomError(null);
-      try {
-        const found = await fetchListeningRoom(rawCode);
-        if (!found) {
-          setRoomError(tRef.current.roomNotFound);
-          return;
-        }
-        setActiveRoom(found);
-        setActiveRoomId(found.id);
-        recordActivity('join_room', found.id);
-      } catch (err) {
-        console.error('Failed to join listening room:', err);
-        setRoomError(tRef.current.roomNotFound);
-      } finally {
-        setRoomBusy(false);
-      }
-    },
-    [recordActivity],
-  );
-
-  const handleLeaveRoom = useCallback(() => {
-    setActiveRoom(null);
-    setActiveRoomId(null);
-    setRoomMessages([]);
-    setRoomError(null);
-    lastRoomSyncSigRef.current = '';
-    const url = new URL(window.location.href);
-    if (url.searchParams.has('room')) {
-      url.searchParams.delete('room');
-      window.history.replaceState({}, '', url.toString());
     }
   }, []);
 
-  const handleSendRoomReaction = useCallback(
-    (emoji: RoomReactionEmoji) => {
-      const user = firebaseUserRef.current;
-      const sender = userProfileRef.current?.displayName || user?.displayName || '';
-      setReactionBurst({
-        id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        emoji,
-        sender,
-      });
-      if (activeRoomId && user && userProfileRef.current) {
-        void sendRoomReaction({
-          roomId: activeRoomId,
-          userId: user.uid,
-          displayName: userProfileRef.current.displayName,
-          emoji,
-        }).catch(() => {});
-      }
-    },
-    [activeRoomId],
+  // --- Direct 1-on-1 Username-Based Chat ---
+  const activeDirectChat = useMemo(
+    () => directChats.find((c) => c.id === activeDirectChatId) ?? null,
+    [directChats, activeDirectChatId],
   );
 
-  const handleSendRoomMessage = useCallback(
-    async (text: string) => {
+  const unreadChatCount = useMemo(() => {
+    if (!firebaseUser) return 0;
+    const myUid = firebaseUser.uid;
+    let count = 0;
+    for (const chat of directChats) {
+      const myReadMs = chat.readAtMs[myUid] ?? 0;
+      if (
+        chat.lastMessageText &&
+        chat.lastMessageSenderId &&
+        chat.lastMessageSenderId !== myUid &&
+        chat.lastMessageAtMs > myReadMs
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [directChats, firebaseUser]);
+
+  // Subscribe to all direct chats for signed-in user
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const unsub = subscribeMyDirectChats(
+      firebaseUser.uid,
+      (chats) => {
+        setDirectChats(chats);
+      },
+      (err) => {
+        console.error('Direct chats subscription error:', err);
+      },
+    );
+    return () => unsub();
+  }, [firebaseUser]);
+
+  // Subscribe to messages of the currently open direct chat
+  useEffect(() => {
+    if (!activeDirectChatId || !firebaseUser) {
+      setDirectMessages([]);
+      setPendingDirectMessages([]);
+      return;
+    }
+    const unsub = subscribeDirectChatMessages(
+      activeDirectChatId,
+      (messages) => {
+        setDirectMessages(messages);
+        const confirmedIds = new Set(messages.map((m) => m.id));
+        setPendingDirectMessages((prev) =>
+          prev.filter((p) => p.chatId === activeDirectChatId && !confirmedIds.has(p.id)),
+        );
+      },
+      (err) => {
+        console.error('Direct chat messages subscription error:', err);
+      },
+    );
+    return () => unsub();
+  }, [activeDirectChatId, firebaseUser]);
+
+  // Automatically mark active chat as read when user views incoming unread messages
+  useEffect(() => {
+    if (!chatModalOpen || !activeDirectChat || !firebaseUser) return;
+    const myUid = firebaseUser.uid;
+    const myReadMs = activeDirectChat.readAtMs[myUid] ?? 0;
+    const hasUnreadIncoming =
+      Boolean(activeDirectChat.lastMessageText) &&
+      activeDirectChat.lastMessageSenderId !== myUid &&
+      activeDirectChat.lastMessageAtMs > myReadMs;
+    if (!hasUnreadIncoming) return;
+
+    const sig = `${activeDirectChat.id}:${activeDirectChat.lastMessageAtMs}`;
+    if (sig === lastReadMarkedRef.current) return;
+    lastReadMarkedRef.current = sig;
+    void markDirectChatRead(activeDirectChat.id, myUid);
+  }, [chatModalOpen, activeDirectChat, firebaseUser, directMessages.length]);
+
+  // Merge server messages with any locally sending / failed optimistic messages
+  const mergedDirectMessages = useMemo(() => {
+    if (!activeDirectChatId) return [];
+    const serverIds = new Set(directMessages.map((m) => m.id));
+    const extras = pendingDirectMessages.filter(
+      (m) => m.chatId === activeDirectChatId && !serverIds.has(m.id),
+    );
+    return [...directMessages, ...extras].sort((a, b) => a.createdAtMs - b.createdAtMs);
+  }, [activeDirectChatId, directMessages, pendingDirectMessages]);
+
+  const handleStartDirectChatWithUser = useCallback(
+    async (peer: UsernameDirectoryItem) => {
       const user = firebaseUserRef.current;
       const profile = userProfileRef.current;
-      if (!activeRoomId || !user || !profile) return;
-      const clean = text.trim();
-      if (!clean) return;
-      setRoomChatSending(true);
-      setRoomError(null);
+      if (!user || !profile) {
+        setChatError(tRef.current.chatSignInRequired);
+        return;
+      }
+      setChatError(null);
       try {
-        await sendRoomChatMessage({
-          roomId: activeRoomId,
-          userId: user.uid,
-          displayName: profile.displayName,
-          avatarAccent: profile.avatarAccent,
-          text: clean,
+        const chat = await openOrCreateDirectChat(profile, peer);
+        setDirectChats((prev) => {
+          const exists = prev.some((c) => c.id === chat.id);
+          return exists ? prev.map((c) => (c.id === chat.id ? chat : c)) : [chat, ...prev];
         });
+        setActiveDirectChatId(chat.id);
       } catch (err) {
-        console.error('Failed to send room chat message:', err);
-        setRoomError(tRef.current.errorProfileSaveFailed);
-      } finally {
-        setRoomChatSending(false);
+        console.error('Failed to open direct chat:', err);
+        setChatError(tRef.current.errorProfileSaveFailed);
       }
     },
-    [activeRoomId],
+    [],
+  );
+
+  const sendOrRetryDirectMessage = useCallback(
+    async (text: string, retryId?: string) => {
+      const user = firebaseUserRef.current;
+      const profile = userProfileRef.current;
+      if (!activeDirectChatId || !user || !profile) return;
+      const clean = text.trim();
+      if (!clean) return;
+
+      const msgId =
+        retryId || toSafeDocId(`dm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+      const optimistic: DirectChatMessage = {
+        id: msgId,
+        chatId: activeDirectChatId,
+        senderId: user.uid,
+        senderName: profile.displayName,
+        senderUsername: profile.username || '',
+        avatarAccent: profile.avatarAccent,
+        text: clean,
+        createdAtMs: Date.now(),
+        deliveryStatus: 'sending',
+      };
+
+      setPendingDirectMessages((prev) => [
+        ...prev.filter((m) => m.id !== msgId),
+        optimistic,
+      ]);
+      setChatSending(true);
+      setChatError(null);
+      try {
+        await sendDirectChatMessage({
+          chatId: activeDirectChatId,
+          senderId: user.uid,
+          senderName: profile.displayName,
+          senderUsername: profile.username || '',
+          avatarAccent: profile.avatarAccent,
+          text: clean,
+          messageId: msgId,
+        });
+      } catch (err) {
+        console.error('Failed to send direct chat message:', err);
+        setPendingDirectMessages((prev) =>
+          prev.map((m) => (m.id === msgId ? { ...m, deliveryStatus: 'failed' } : m)),
+        );
+      } finally {
+        setChatSending(false);
+      }
+    },
+    [activeDirectChatId],
+  );
+
+  const handleSendDirectMessage = useCallback(
+    async (text: string) => {
+      await sendOrRetryDirectMessage(text);
+    },
+    [sendOrRetryDirectMessage],
+  );
+
+  const handleRetryDirectMessage = useCallback(
+    (msg: RoomChatMessage) => {
+      void sendOrRetryDirectMessage(msg.text, msg.id);
+    },
+    [sendOrRetryDirectMessage],
+  );
+
+  const handleToggleDirectMessageReaction = useCallback(
+    (message: RoomChatMessage, emoji: RoomMessageReactionEmoji) => {
+      const user = firebaseUserRef.current;
+      if (!activeDirectChatId || !user) return;
+      void toggleDirectMessageReaction({
+        chatId: activeDirectChatId,
+        messageId: message.id,
+        emoji,
+        userId: user.uid,
+        currentReactions: message.reactions,
+      }).catch((err) => {
+        console.error('Failed to toggle direct message reaction:', err);
+      });
+    },
+    [activeDirectChatId],
   );
 
   const handleChangeChatBg = useCallback((bg: ChatBackgroundId) => {
@@ -1859,176 +2147,6 @@ export default function App() {
       // ignore storage errors
     }
   }, []);
-
-  const handleToggleRoomMessageReaction = useCallback(
-    (message: RoomChatMessage, emoji: RoomMessageReactionEmoji) => {
-      const user = firebaseUserRef.current;
-      if (!activeRoomId || !user) return;
-      void toggleRoomMessageReaction({
-        roomId: activeRoomId,
-        messageId: message.id,
-        emoji,
-        userId: user.uid,
-        currentReactions: message.reactions,
-      }).catch((err) => {
-        console.error('Failed to toggle message reaction:', err);
-      });
-    },
-    [activeRoomId],
-  );
-
-  // Auto-join ?room=CODE when signed in
-  useEffect(() => {
-    if (!authReady || !firebaseUser || !userProfile || activeRoomId) return;
-    const code = new URLSearchParams(window.location.search).get('room');
-    if (code && code.trim().length >= 3) {
-      void handleJoinRoom(code);
-    }
-  }, [authReady, firebaseUser, userProfile, activeRoomId, handleJoinRoom]);
-
-  // Live Firestore subscriptions for active listening room & reactions
-  useEffect(() => {
-    if (!activeRoomId || !firebaseUser) return;
-    seenReactionIdsRef.current.clear();
-    roomReactionsBootedRef.current = false;
-
-    const unsubRoom = subscribeListeningRoom(
-      activeRoomId,
-      (room) => {
-        if (!room) {
-          setActiveRoom(null);
-          setActiveRoomId(null);
-          return;
-        }
-        setActiveRoom(room);
-
-        // If current user is a listener (not host), sync playback & palette
-        if (room.hostUid !== firebaseUser.uid) {
-          setAutoPalette(false);
-          setPaletteId(room.paletteId);
-          const sig = `${room.trackId}:${room.isPlaying}:${Math.floor(room.positionSec / 4)}:${room.updatedAtMs}`;
-          if (sig !== lastRoomSyncSigRef.current) {
-            lastRoomSyncSigRef.current = sig;
-            if (room.trackUrl && room.trackTitle) {
-              const roomTrack: CosmicTrack = {
-                id: room.trackId || `room-${room.id}`,
-                title: room.trackTitle,
-                artist: room.trackArtist,
-                source: 'search',
-                duration: room.trackDuration,
-                url: room.trackUrl,
-                artwork: room.trackArtwork,
-                isFullTrack: room.trackIsFull,
-              };
-              const elapsedSec =
-                room.isPlaying && room.updatedAtMs > 0
-                  ? Math.max(0, (Date.now() - room.updatedAtMs) / 1000)
-                  : 0;
-              const targetPos = Math.min(
-                room.trackDuration > 0 ? room.trackDuration - 1 : room.positionSec + elapsedSec,
-                room.positionSec + elapsedSec,
-              );
-              setTracks((prev) =>
-                prev.some((item) => item.id === roomTrack.id) ? prev : [roomTrack, ...prev],
-              );
-              if (room.isPlaying) {
-                setCurrentTrackId(roomTrack.id);
-                setDuration(roomTrack.duration);
-                void engineRef.current?.playTrack(roomTrack, Math.max(0, targetPos)).then((ok) => {
-                  setIsPlaying(ok);
-                });
-              } else {
-                engineRef.current?.pause();
-                setIsPlaying(false);
-              }
-            } else if (!room.isPlaying) {
-              engineRef.current?.pause();
-              setIsPlaying(false);
-            }
-          }
-        }
-      },
-      (err) => {
-        console.error('Room subscription error:', err);
-      },
-    );
-
-    const unsubReactions = subscribeRoomReactions(
-      activeRoomId,
-      (reactions) => {
-        if (!roomReactionsBootedRef.current) {
-          reactions.forEach((r) => seenReactionIdsRef.current.add(r.id));
-          roomReactionsBootedRef.current = true;
-          return;
-        }
-        for (const r of reactions) {
-          if (seenReactionIdsRef.current.has(r.id)) continue;
-          seenReactionIdsRef.current.add(r.id);
-          if (r.userId !== firebaseUser.uid) {
-            setReactionBurst({
-              id: r.id,
-              emoji: r.emoji,
-              sender: r.displayName,
-            });
-          }
-        }
-      },
-      (err) => {
-        console.error('Room reactions subscription error:', err);
-      },
-    );
-
-    const unsubMessages = subscribeRoomChatMessages(
-      activeRoomId,
-      (messages) => {
-        setRoomMessages(messages);
-      },
-      (err) => {
-        console.error('Room chat subscription error:', err);
-      },
-    );
-
-    return () => {
-      unsubRoom();
-      unsubReactions();
-      unsubMessages();
-    };
-  }, [activeRoomId, firebaseUser]);
-
-  // Host pushes track/play/pause/palette updates to the active room (debounced, never on time ticks)
-  useEffect(() => {
-    if (!isRoomHost || !activeRoomId) return;
-    const timer = window.setTimeout(() => {
-      void syncListeningRoomState(activeRoomId, {
-        isPlaying,
-        positionSec: currentTime,
-        paletteId,
-        track: currentTrack,
-      }).catch((err) => {
-        console.error('Failed to sync host room state:', err);
-      });
-    }, 350);
-    return () => window.clearTimeout(timer);
-    // Intentionally exclude currentTime from deps so we only sync on track/play/pause/palette changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRoomHost, activeRoomId, isPlaying, paletteId, currentTrack?.id, currentTrack?.url]);
-
-  const handleDismissAnnouncement = useCallback((id: string) => {
-    setDismissedAnnIds((prev) => {
-      const next = prev.includes(id) ? prev : [...prev, id];
-      try {
-        localStorage.setItem(DISMISSED_ANN_KEY, JSON.stringify(next.slice(-30)));
-      } catch {
-        // Ignore
-      }
-      return next;
-    });
-  }, []);
-
-  const activeAnnouncement = useMemo(
-    () => announcements.find((a) => a.active && !dismissedAnnIds.includes(a.id)) ?? null,
-    [announcements, dismissedAnnIds],
-  );
 
   const hasActiveFx = useMemo(
     () =>
@@ -2162,9 +2280,9 @@ export default function App() {
         }
         return;
       }
-      if (roomModalOpen) {
+      if (chatModalOpen) {
         if (e.key === 'Escape') {
-          setRoomModalOpen(false);
+          setChatModalOpen(false);
         }
         return;
       }
@@ -2202,7 +2320,7 @@ export default function App() {
   }, [
     adminPanelOpen,
     studioModalOpen,
-    roomModalOpen,
+    chatModalOpen,
     profileModalOpen,
     isOnboardingProfile,
     handleChangeCameraView,
@@ -2264,31 +2382,21 @@ export default function App() {
         isAdmin={isAdmin}
         hasActiveFx={hasActiveFx}
         sleepSecondsLeft={sleepSecondsLeft}
-        activeRoom={activeRoom}
-        isRoomHost={isRoomHost}
-        currentUserId={firebaseUser?.uid ?? null}
-        roomMessages={roomMessages}
-        roomChatSending={roomChatSending}
-        chatBg={chatBg}
-        activeAnnouncement={activeAnnouncement}
-        onDismissAnnouncement={handleDismissAnnouncement}
+        unreadChatCount={unreadChatCount}
+        chatOpen={chatModalOpen}
         onOpenStudio={() => setStudioModalOpen(true)}
-        onOpenRoom={() => {
-          setRoomError(null);
-          setRoomModalOpen(true);
+        onOpenChat={() => {
+          setChatError(null);
+          setChatModalOpen(true);
         }}
-        onLeaveRoom={handleLeaveRoom}
-        onSendReaction={handleSendRoomReaction}
-        onSendRoomMessage={handleSendRoomMessage}
-        onToggleRoomMessageReaction={handleToggleRoomMessageReaction}
-        onChangeChatBg={handleChangeChatBg}
         onCreatePlaylist={handleCreatePlaylist}
         onDeletePlaylist={handleDeletePlaylist}
         onAddCurrentToPlaylist={handleAddCurrentToPlaylist}
         onPlayPlaylist={handlePlayPlaylist}
-        onClearHistory={() => setHistory([])}
+        onClearHistory={handleClearHistory}
         onOpenProfile={() => {
           setAuthError(null);
+          setProfileSaveError(null);
           setProfileModalOpen(true);
         }}
         onOpenAdmin={() => setAdminPanelOpen(true)}
@@ -2331,27 +2439,26 @@ export default function App() {
         onClose={() => setStudioModalOpen(false)}
       />
 
-      <ListeningRoomModal
-        open={roomModalOpen}
+      <DirectChatModal
+        open={chatModalOpen}
         isSignedIn={Boolean(firebaseUser)}
         currentUserId={firebaseUser?.uid ?? null}
-        activeRoom={activeRoom}
-        isHost={isRoomHost}
-        busy={roomBusy}
-        error={roomError}
-        messages={roomMessages}
-        chatSending={roomChatSending}
+        userProfile={userProfile}
+        chats={directChats}
+        activeChat={activeDirectChat}
+        messages={mergedDirectMessages}
+        chatSending={chatSending}
+        chatError={chatError}
         chatBg={chatBg}
         t={t}
-        onCreateRoom={() => void handleCreateRoom()}
-        onJoinRoom={(code) => void handleJoinRoom(code)}
-        onLeaveRoom={handleLeaveRoom}
-        onSendReaction={handleSendRoomReaction}
-        onSendMessage={handleSendRoomMessage}
-        onToggleMessageReaction={handleToggleRoomMessageReaction}
+        onSelectChat={(chatId) => setActiveDirectChatId(chatId)}
+        onStartChatWithUser={handleStartDirectChatWithUser}
+        onSendMessage={handleSendDirectMessage}
+        onRetryMessage={handleRetryDirectMessage}
+        onToggleMessageReaction={handleToggleDirectMessageReaction}
         onChangeChatBg={handleChangeChatBg}
         onOpenSignIn={() => setProfileModalOpen(true)}
-        onClose={() => setRoomModalOpen(false)}
+        onClose={() => setChatModalOpen(false)}
       />
 
       <ProfileModal
@@ -2362,6 +2469,8 @@ export default function App() {
         isSigningIn={isSigningIn}
         isSaving={isSavingProfile}
         authError={authError}
+        profileSaveError={profileSaveError}
+        userUid={firebaseUser?.uid ?? null}
         userEmail={firebaseUser?.email ?? null}
         userPhotoUrl={firebaseUser?.photoURL ?? null}
         defaultDisplayName={
@@ -2371,11 +2480,19 @@ export default function App() {
         }
         profile={userProfile}
         language={language}
-        favoritesCount={favorites.length}
+        favorites={favorites}
+        history={history}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
         t={t}
         onChangeLanguage={handleChangeLanguage}
         onSignInGoogle={() => void handleSignInGoogle()}
         onSaveProfile={handleSaveProfile}
+        onSelectTrack={(track) => {
+          handleSelectTrack(track);
+        }}
+        onToggleFavorite={handleToggleFavorite}
+        onClearHistory={handleClearHistory}
         onOpenAdmin={() => setAdminPanelOpen(true)}
         onSignOut={() => void handleSignOut()}
         onClose={() => {
@@ -2387,7 +2504,6 @@ export default function App() {
         <AdminPanel
           open={adminPanelOpen}
           t={t}
-          onAnnouncementsChanged={refreshAnnouncements}
           onClose={() => setAdminPanelOpen(false)}
         />
       )}

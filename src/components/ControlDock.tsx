@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Captions,
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Clock,
-  Copy,
   Download,
   FolderPlus,
   Heart,
   Link2,
   ListMusic,
   Loader2,
-  LogOut,
   Maximize2,
-  Megaphone,
   MessageCircle,
   Mic,
   MicOff,
@@ -25,7 +21,6 @@ import {
   Pause,
   Play,
   Plus,
-  Radio,
   Repeat,
   Search,
   Shield,
@@ -37,7 +32,6 @@ import {
   Trash2,
   Upload,
   User,
-  Users,
   Volume2,
   VolumeX,
   X,
@@ -45,23 +39,16 @@ import {
 import type { TranslationDictionary } from '../i18n/translations';
 import {
   COSMIC_PALETTES,
-  type AdminAnnouncement,
   type AppLanguage,
   type CameraViewId,
-  type ChatBackgroundId,
   type CosmicPaletteId,
   type CosmicTrack,
   type ListeningHistoryItem,
-  type ListeningRoom,
-  type RoomChatMessage,
-  type RoomMessageReactionEmoji,
-  type RoomReactionEmoji,
   type SearchTrackItem,
   type UserPlaylist,
   type UserProfile,
 } from '../types/universe';
 import { searchMusicTracks } from '../services/musicApi';
-import { RoomChatBox } from './RoomChatBox';
 
 interface ControlDockProps {
   tracks: CosmicTrack[];
@@ -97,24 +84,10 @@ interface ControlDockProps {
   isAdmin: boolean;
   hasActiveFx: boolean;
   sleepSecondsLeft: number | null;
-  activeRoom: ListeningRoom | null;
-  isRoomHost: boolean;
-  currentUserId: string | null;
-  roomMessages: RoomChatMessage[];
-  roomChatSending: boolean;
-  chatBg: ChatBackgroundId;
-  activeAnnouncement: AdminAnnouncement | null;
-  onDismissAnnouncement: (id: string) => void;
+  unreadChatCount: number;
+  chatOpen: boolean;
   onOpenStudio: () => void;
-  onOpenRoom: () => void;
-  onLeaveRoom: () => void;
-  onSendReaction: (emoji: RoomReactionEmoji) => void;
-  onSendRoomMessage: (text: string) => Promise<void> | void;
-  onToggleRoomMessageReaction: (
-    message: RoomChatMessage,
-    emoji: RoomMessageReactionEmoji,
-  ) => void;
-  onChangeChatBg: (bg: ChatBackgroundId) => void;
+  onOpenChat: () => void;
   onCreatePlaylist: (name: string, palette: CosmicPaletteId, planetIndex: number) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onAddCurrentToPlaylist: (playlistId: string) => void;
@@ -215,21 +188,10 @@ export function ControlDock({
   isAdmin,
   hasActiveFx,
   sleepSecondsLeft,
-  activeRoom,
-  isRoomHost,
-  currentUserId,
-  roomMessages,
-  roomChatSending,
-  chatBg,
-  activeAnnouncement,
-  onDismissAnnouncement,
+  unreadChatCount,
+  chatOpen,
   onOpenStudio,
-  onOpenRoom,
-  onLeaveRoom,
-  onSendReaction,
-  onSendRoomMessage,
-  onToggleRoomMessageReaction,
-  onChangeChatBg,
+  onOpenChat,
   onCreatePlaylist,
   onDeletePlaylist,
   onAddCurrentToPlaylist,
@@ -275,27 +237,7 @@ export function ControlDock({
   const [plName, setPlName] = useState('');
   const [plPalette, setPlPalette] = useState<CosmicPaletteId>('somoni');
   const [plPlanet, setPlPlanet] = useState<number>(0);
-  const [roomCopied, setRoomCopied] = useState(false);
-  const [roomChatOpen, setRoomChatOpen] = useState(false);
-  const [lastSeenChatCount, setLastSeenChatCount] = useState(0);
   const [avatarPhotoFailed, setAvatarPhotoFailed] = useState(false);
-
-  useEffect(() => {
-    if (!activeRoom) {
-      setRoomChatOpen(false);
-      setLastSeenChatCount(0);
-    }
-  }, [activeRoom]);
-
-  useEffect(() => {
-    if (roomChatOpen) {
-      setLastSeenChatCount(roomMessages.length);
-    }
-  }, [roomChatOpen, roomMessages.length]);
-
-  const unreadChatCount = roomChatOpen
-    ? 0
-    : Math.max(0, roomMessages.length - lastSeenChatCount);
 
   // Collapsible YouTube-style song search state
   const [searchExpanded, setSearchExpanded] = useState(false);
@@ -353,19 +295,6 @@ export function ControlDock({
     onCreatePlaylist(trimmed, plPalette, plPlanet);
     setPlName('');
     setPlFormOpen(false);
-  };
-
-  const handleCopyRoomInvite = async () => {
-    if (!activeRoom) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', activeRoom.id);
-    try {
-      await navigator.clipboard.writeText(url.toString());
-      setRoomCopied(true);
-      window.setTimeout(() => setRoomCopied(false), 1800);
-    } catch {
-      setRoomCopied(false);
-    }
   };
 
   const RECOMMENDED_QUERIES =
@@ -432,141 +361,6 @@ export function ControlDock({
         onChange={handleFileChange}
         className="hidden"
       />
-
-      {/* Compact Top-Left Listening Room HUD (narrow so it never overlaps Search) */}
-      {activeRoom && !dockCollapsed && (
-        <div className="fixed top-3.5 left-4 z-20 flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-[#080f18]/92 px-2.5 py-1.5 text-xs text-white shadow-xl">
-          <button
-            type="button"
-            onClick={onOpenRoom}
-            title={isRoomHost ? t.roomHostBadge : t.roomListenerBadge}
-            className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-emerald-200 hover:text-white cursor-pointer whitespace-nowrap"
-          >
-            <Radio className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-            <span>#{activeRoom.id}</span>
-          </button>
-          <div className="flex items-center gap-1 border-l border-white/12 pl-1.5">
-            <button
-              type="button"
-              onClick={() => setRoomChatOpen((v) => !v)}
-              aria-label={t.roomChatTitle}
-              title={t.roomChatTitle}
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                roomChatOpen
-                  ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
-                  : 'text-slate-200 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.roomChatButton}</span>
-              {unreadChatCount > 0 && (
-                <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-md bg-emerald-400 px-1 font-mono-tabular text-[10px] font-bold text-slate-950">
-                  {unreadChatCount > 9 ? '9+' : unreadChatCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyRoomInvite()}
-              title={t.roomCopyInvite}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
-            >
-              {roomCopied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={onLeaveRoom}
-              title={t.roomLeave}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 cursor-pointer shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Floating Bottom-Right Live Room Chat (never overlaps Player or Top Search) */}
-      {activeRoom && roomChatOpen && (
-        <aside
-          aria-label={t.roomChatTitle}
-          className="fixed bottom-4 right-4 z-30 flex max-h-[calc(100vh-5.5rem)] w-[min(352px,calc(100vw-2rem))] flex-col rounded-2xl border border-emerald-400/30 bg-[#080d1a]/94 p-3.5 text-white shadow-2xl backdrop-blur-md"
-        >
-          <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-white/10 pb-2">
-            <div className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-white">
-              <MessageCircle className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
-              <span className="truncate">{t.roomChatTitle}</span>
-              <span className="font-mono-tabular text-[11px] font-normal text-emerald-300/80">
-                #{activeRoom.id}
-              </span>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {(['✨', '🔥', '💜', '🪐', '🎵'] as RoomReactionEmoji[]).map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => onSendReaction(emoji)}
-                  title={t.roomReactionsLabel}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-xs transition-transform hover:scale-115 hover:bg-white/10 active:scale-95 cursor-pointer"
-                >
-                  {emoji}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setRoomChatOpen(false)}
-                aria-label={t.close}
-                className="ml-0.5 flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <RoomChatBox
-            messages={roomMessages}
-            currentUserId={currentUserId}
-            sending={roomChatSending}
-            chatBg={chatBg}
-            t={t}
-            onChangeChatBg={onChangeChatBg}
-            onSendMessage={onSendRoomMessage}
-            onToggleMessageReaction={onToggleRoomMessageReaction}
-            compact
-          />
-        </aside>
-      )}
-
-      {/* Dismissible Admin Broadcast Announcement Banner */}
-      {activeAnnouncement && !dockCollapsed && (
-        <div
-          role="status"
-          className={`fixed top-16 left-1/2 z-20 flex w-[min(460px,calc(100vw-2rem))] -translate-x-1/2 items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs shadow-2xl ${
-            activeAnnouncement.tone === 'alert'
-              ? 'border-rose-400/40 bg-[#1a0c14]/94 text-rose-100'
-              : activeAnnouncement.tone === 'highlight'
-                ? 'border-amber-400/40 bg-[#1a1408]/94 text-amber-100'
-                : 'border-indigo-400/35 bg-[#0a1024]/94 text-slate-100'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-85" />
-            <div className="min-w-0">
-              <p className="font-semibold text-white">{activeAnnouncement.title}</p>
-              <p className="mt-0.5 text-[11px] opacity-85 leading-relaxed">
-                {activeAnnouncement.message}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onDismissAnnouncement(activeAnnouncement.id)}
-            aria-label={t.announcementDismiss}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-75 transition-opacity hover:bg-white/10 hover:opacity-100 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Collapsible Top-Right Song Search + Profile + Fullscreen */}
       <header
@@ -1528,16 +1322,21 @@ export function ControlDock({
 
               <button
                 type="button"
-                onClick={onOpenRoom}
-                title={t.roomButtonTitle}
-                aria-label={t.roomModalTitle}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                  activeRoom
+                onClick={onOpenChat}
+                title={t.chatButtonTitle}
+                aria-label={t.chatModalTitle}
+                className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  chatOpen || unreadChatCount > 0
                     ? 'bg-emerald-500/25 text-emerald-200'
                     : 'text-slate-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <Users className="h-3.5 w-3.5" />
+                <MessageCircle className="h-3.5 w-3.5" />
+                {unreadChatCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-400 px-1 font-mono-tabular text-[9px] font-bold text-slate-950">
+                    {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                  </span>
+                )}
               </button>
 
               <button

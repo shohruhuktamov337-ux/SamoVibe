@@ -19,9 +19,11 @@ import {
 } from 'lucide-react';
 import {
   deleteAdminAnnouncement,
+  deleteDirectChatMessageForAdmin,
   deleteRoomChatMessageForAdmin,
   loadActiveAnnouncements,
   loadActivityFeedForAdmin,
+  loadAllDirectChatsForAdmin,
   loadAllRoomChatsForAdmin,
   loadAllUsersForAdmin,
   publishAdminAnnouncement,
@@ -32,10 +34,33 @@ import {
   type ActivityEvent,
   type AdminAnnouncement,
   type AnnouncementTone,
+  type CosmicPaletteId,
+  type DirectChat,
+  type DirectChatMessage,
   type ListeningRoom,
   type RoomChatMessage,
+  type RoomMessageReactionEmoji,
   type UserProfile,
 } from '../types/universe';
+
+interface UnifiedAdminChatThread {
+  id: string;
+  kind: 'direct' | 'room';
+  label: string;
+}
+
+interface UnifiedAdminChatMessage {
+  id: string;
+  threadId: string;
+  threadLabel: string;
+  kind: 'direct' | 'room';
+  displayName: string;
+  username?: string;
+  avatarAccent: CosmicPaletteId;
+  text: string;
+  reactions?: Partial<Record<RoomMessageReactionEmoji, string[]>>;
+  createdAtMs: number;
+}
 
 interface AdminPanelProps {
   open: boolean;
@@ -66,8 +91,8 @@ export function AdminPanel({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
-  const [chatRooms, setChatRooms] = useState<ListeningRoom[]>([]);
-  const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
+  const [chatThreads, setChatThreads] = useState<UnifiedAdminChatThread[]>([]);
+  const [chatMessages, setChatMessages] = useState<UnifiedAdminChatMessage[]>([]);
   const [selectedRoomFilter, setSelectedRoomFilter] = useState<string>('all');
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(false);
@@ -83,17 +108,67 @@ export function AdminPanel({
     setLoading(true);
     setError(null);
     try {
-      const [userList, activityList, annList, roomChats] = await Promise.all([
+      const [userList, activityList, annList, directChatsRes, roomChatsRes] = await Promise.all([
         loadAllUsersForAdmin(),
         loadActivityFeedForAdmin(),
         loadActiveAnnouncements(),
-        loadAllRoomChatsForAdmin().catch(() => ({ rooms: [], messages: [] })),
+        loadAllDirectChatsForAdmin().catch(() => ({
+          chats: [] as DirectChat[],
+          messages: [] as DirectChatMessage[],
+        })),
+        loadAllRoomChatsForAdmin().catch(() => ({
+          rooms: [] as ListeningRoom[],
+          messages: [] as RoomChatMessage[],
+        })),
       ]);
       setUsers(userList);
       setEvents(activityList);
       setAnnouncements(annList);
-      setChatRooms(roomChats.rooms);
-      setChatMessages(roomChats.messages);
+
+      const directLabelById = new Map<string, string>();
+      const threads: UnifiedAdminChatThread[] = [];
+      for (const chat of directChatsRes.chats) {
+        const names = chat.participantIds.map((uid) => {
+          const p = chat.participantProfiles[uid];
+          if (!p) return uid.slice(0, 6);
+          return p.username ? `@${p.username}` : p.displayName;
+        });
+        const label = names.join(' ↔ ');
+        directLabelById.set(chat.id, label);
+        threads.push({ id: chat.id, kind: 'direct', label });
+      }
+      for (const room of roomChatsRes.rooms) {
+        threads.push({ id: room.id, kind: 'room', label: `#${room.id}` });
+      }
+
+      const unifiedMsgs: UnifiedAdminChatMessage[] = [
+        ...directChatsRes.messages.map((m) => ({
+          id: m.id,
+          threadId: m.chatId,
+          threadLabel: directLabelById.get(m.chatId) ?? m.chatId,
+          kind: 'direct' as const,
+          displayName: m.senderName,
+          username: m.senderUsername || undefined,
+          avatarAccent: m.avatarAccent,
+          text: m.text,
+          reactions: m.reactions,
+          createdAtMs: m.createdAtMs,
+        })),
+        ...roomChatsRes.messages.map((m) => ({
+          id: m.id,
+          threadId: m.roomId,
+          threadLabel: `#${m.roomId}`,
+          kind: 'room' as const,
+          displayName: m.displayName,
+          avatarAccent: m.avatarAccent,
+          text: m.text,
+          reactions: m.reactions,
+          createdAtMs: m.createdAtMs,
+        })),
+      ].sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+      setChatThreads(threads);
+      setChatMessages(unifiedMsgs);
     } catch (err) {
       console.error('Failed to load admin dashboard:', err);
       setError(t.adminLoadError);
@@ -144,14 +219,18 @@ export function AdminPanel({
     }
   };
 
-  const handleDeleteChatMessage = async (roomId: string, messageId: string) => {
+  const handleDeleteChatMessage = async (msg: UnifiedAdminChatMessage) => {
     try {
-      await deleteRoomChatMessageForAdmin(roomId, messageId);
+      if (msg.kind === 'direct') {
+        await deleteDirectChatMessageForAdmin(msg.threadId, msg.id);
+      } else {
+        await deleteRoomChatMessageForAdmin(msg.threadId, msg.id);
+      }
       setChatMessages((prev) =>
-        prev.filter((m) => !(m.roomId === roomId && m.id === messageId)),
+        prev.filter((m) => !(m.threadId === msg.threadId && m.id === msg.id)),
       );
     } catch (err) {
-      console.error('Failed to delete room message:', err);
+      console.error('Failed to delete chat message:', err);
       setError(t.adminLoadError);
     }
   };
@@ -160,11 +239,11 @@ export function AdminPanel({
 
   const filteredChatMessages = useMemo(() => {
     return chatMessages.filter((msg) => {
-      if (selectedRoomFilter !== 'all' && msg.roomId !== selectedRoomFilter) {
+      if (selectedRoomFilter !== 'all' && msg.threadId !== selectedRoomFilter) {
         return false;
       }
       if (!queryText) return true;
-      const haystack = `${msg.roomId} ${msg.displayName} ${msg.text}`.toLowerCase();
+      const haystack = `${msg.threadLabel} ${msg.displayName} ${msg.username || ''} ${msg.text}`.toLowerCase();
       return haystack.includes(queryText);
     });
   }, [chatMessages, selectedRoomFilter, queryText]);
@@ -174,6 +253,7 @@ export function AdminPanel({
     return users.filter((u) => {
       const haystack = [
         u.displayName,
+        u.username || '',
         u.email || '',
         u.currentTrackTitle || '',
         u.currentTrackArtist || '',
@@ -492,6 +572,11 @@ export function AdminPanel({
                               <p className="truncate text-sm font-semibold text-white">
                                 {u.displayName}
                               </p>
+                              {u.username && (
+                                <span className="truncate font-mono-tabular text-[11px] text-emerald-300/90">
+                                  @{u.username}
+                                </span>
+                              )}
                               <span className="font-mono-tabular text-[11px] uppercase text-slate-400 shrink-0">
                                 {u.language}
                               </span>
@@ -811,8 +896,8 @@ export function AdminPanel({
 
           {tab === 'chats' && (
             <div className="space-y-3">
-              {/* Room Filter Strip */}
-              {chatRooms.length > 0 && (
+              {/* Chat Thread Filter Strip */}
+              {chatThreads.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -825,20 +910,20 @@ export function AdminPanel({
                   >
                     {t.adminChatsAllRooms} ({chatMessages.length})
                   </button>
-                  {chatRooms.map((room) => {
-                    const count = chatMessages.filter((m) => m.roomId === room.id).length;
+                  {chatThreads.map((thread) => {
+                    const count = chatMessages.filter((m) => m.threadId === thread.id).length;
                     return (
                       <button
-                        key={room.id}
+                        key={thread.id}
                         type="button"
-                        onClick={() => setSelectedRoomFilter(room.id)}
+                        onClick={() => setSelectedRoomFilter(thread.id)}
                         className={`rounded-lg px-2.5 py-1 font-mono-tabular text-[11px] font-medium transition-colors cursor-pointer ${
-                          selectedRoomFilter === room.id
+                          selectedRoomFilter === thread.id
                             ? 'bg-emerald-400 text-slate-950'
                             : 'border border-white/12 bg-white/5 text-slate-300 hover:text-white'
                         }`}
                       >
-                        #{room.id} ({count})
+                        {thread.label} ({count})
                       </button>
                     );
                   })}
@@ -858,7 +943,7 @@ export function AdminPanel({
                     );
                     return (
                       <div
-                        key={`${msg.roomId}_${msg.id}`}
+                        key={`${msg.threadId}_${msg.id}`}
                         className="flex items-start justify-between gap-3 rounded-xl border border-white/10 bg-[#0d1326]/90 px-3.5 py-2.5"
                       >
                         <div className="min-w-0 flex-1">
@@ -868,8 +953,13 @@ export function AdminPanel({
                               style={{ backgroundColor: accent }}
                             />
                             <span className="font-semibold text-white">{msg.displayName}</span>
+                            {msg.username && (
+                              <span className="font-mono-tabular text-[11px] text-slate-400">
+                                @{msg.username}
+                              </span>
+                            )}
                             <span className="rounded-md border border-emerald-400/25 bg-emerald-500/12 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-emerald-200">
-                              #{msg.roomId}
+                              {msg.threadLabel}
                             </span>
                             <span className="font-mono-tabular text-[11px] text-slate-500">
                               {formatRelativeTime(msg.createdAtMs, t)}
@@ -894,7 +984,7 @@ export function AdminPanel({
                         </div>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteChatMessage(msg.roomId, msg.id)}
+                          onClick={() => void handleDeleteChatMessage(msg)}
                           aria-label={t.adminChatsDeleteMsg}
                           title={t.adminChatsDeleteMsg}
                           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/20 hover:text-rose-200 cursor-pointer"

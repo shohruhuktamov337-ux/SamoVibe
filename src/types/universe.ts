@@ -118,16 +118,64 @@ export type RoomMessageReactionEmoji = '❤️' | '🔥' | '😂' | '👍' | '�
 
 export type ChatBackgroundId = 'nebula' | 'starfield' | 'aurora' | 'sunset' | 'glass';
 
+export type MessageDeliveryStatus = 'sending' | 'failed' | 'sent' | 'seen';
+
 export interface RoomChatMessage {
   id: string;
   roomId: string;
   userId: string;
   displayName: string;
+  username?: string;
   avatarAccent: CosmicPaletteId;
   text: string;
   stealth?: boolean;
   reactions?: Partial<Record<RoomMessageReactionEmoji, string[]>>;
   createdAtMs: number;
+  deliveryStatus?: MessageDeliveryStatus;
+  hasPendingWrites?: boolean;
+}
+
+export interface UsernameDirectoryItem {
+  username: string;
+  uid: string;
+  displayName: string;
+  avatarAccent: CosmicPaletteId;
+  photoUrl?: string;
+  lastActiveAtMs?: number;
+}
+
+export interface DirectChatParticipantSnapshot {
+  displayName: string;
+  username: string;
+  avatarAccent: CosmicPaletteId;
+  photoUrl?: string;
+}
+
+export interface DirectChat {
+  id: string;
+  participantIds: [string, string];
+  participantProfiles: Record<string, DirectChatParticipantSnapshot>;
+  lastMessageText: string;
+  lastMessageSenderId: string;
+  lastMessageAtMs: number;
+  readAtMs: Record<string, number>;
+  stealth?: boolean;
+  updatedAtMs: number;
+}
+
+export interface DirectChatMessage {
+  id: string;
+  chatId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername: string;
+  avatarAccent: CosmicPaletteId;
+  text: string;
+  stealth?: boolean;
+  reactions?: Partial<Record<RoomMessageReactionEmoji, string[]>>;
+  createdAtMs: number;
+  deliveryStatus?: MessageDeliveryStatus;
+  hasPendingWrites?: boolean;
 }
 
 export type AnnouncementTone = 'info' | 'highlight' | 'alert';
@@ -146,6 +194,7 @@ export interface UserProfile {
   uid: string;
   email?: string;
   displayName: string;
+  username?: string;
   language: AppLanguage;
   avatarAccent: CosmicPaletteId;
   photoUrl?: string;

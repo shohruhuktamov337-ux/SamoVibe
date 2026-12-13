@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Loader2, MessageCircle, Palette, Send, SmilePlus } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCheck,
+  Clock,
+  Loader2,
+  MessageCircle,
+  Palette,
+  RotateCcw,
+  Send,
+  SmilePlus,
+} from 'lucide-react';
 import type { TranslationDictionary } from '../i18n/translations';
 import {
   COSMIC_PALETTES,
   type ChatBackgroundId,
+  type MessageDeliveryStatus,
   type RoomChatMessage,
   type RoomMessageReactionEmoji,
 } from '../types/universe';
@@ -14,13 +26,16 @@ interface RoomChatBoxProps {
   sending: boolean;
   chatBg: ChatBackgroundId;
   t: TranslationDictionary;
+  otherReadAtMs?: number;
   onChangeChatBg: (bg: ChatBackgroundId) => void;
   onSendMessage: (text: string) => Promise<void> | void;
+  onRetryMessage?: (message: RoomChatMessage) => void;
   onToggleMessageReaction: (
     message: RoomChatMessage,
     emoji: RoomMessageReactionEmoji,
   ) => void;
   compact?: boolean;
+  tall?: boolean;
 }
 
 const MSG_REACTION_EMOJIS: RoomMessageReactionEmoji[] = ['❤️', '🔥', '😂', '👍', '✨'];
@@ -75,16 +90,36 @@ function formatMessageTime(ms: number): string {
   }
 }
 
+function resolveDeliveryStatus(
+  msg: RoomChatMessage,
+  otherReadAtMs?: number,
+): MessageDeliveryStatus {
+  if (msg.deliveryStatus === 'failed') return 'failed';
+  if (msg.deliveryStatus === 'sending' || msg.hasPendingWrites) return 'sending';
+  if (
+    typeof otherReadAtMs === 'number' &&
+    otherReadAtMs > 0 &&
+    msg.createdAtMs > 0 &&
+    otherReadAtMs >= msg.createdAtMs - 1500
+  ) {
+    return 'seen';
+  }
+  return msg.deliveryStatus ?? 'sent';
+}
+
 export function RoomChatBox({
   messages,
   currentUserId,
   sending,
   chatBg,
   t,
+  otherReadAtMs,
   onChangeChatBg,
   onSendMessage,
+  onRetryMessage,
   onToggleMessageReaction,
   compact = false,
+  tall = false,
 }: RoomChatBoxProps) {
   const [draft, setDraft] = useState('');
   const [bgPickerOpen, setBgPickerOpen] = useState(false);
@@ -108,6 +143,16 @@ export function RoomChatBox({
     setPickerMsgId(null);
     await onSendMessage(trimmed);
   };
+
+  let lastOwnIdx = -1;
+  if (currentUserId) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].userId === currentUserId) {
+        lastOwnIdx = i;
+        break;
+      }
+    }
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -160,17 +205,17 @@ export function RoomChatBox({
         onClick={() => {
           if (pickerMsgId) setPickerMsgId(null);
         }}
-        className={`cosmic-scroll flex-1 overflow-y-auto rounded-xl border border-white/10 p-2.5 space-y-2.5 transition-colors duration-300 ${
-          compact ? 'min-h-[168px] max-h-[38vh]' : 'h-52'
+        className={`cosmic-scroll flex-1 overflow-y-auto rounded-xl border border-white/10 p-3 space-y-2.5 transition-colors duration-300 ${
+          tall ? 'min-h-[260px] max-h-[52vh]' : compact ? 'min-h-[168px] max-h-[38vh]' : 'h-56'
         } ${activeBg.areaClass}`}
       >
         {messages.length === 0 ? (
-          <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 px-4 text-center text-slate-300/80">
+          <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2 px-4 text-center text-slate-300/80">
             <MessageCircle className="h-5 w-5 opacity-65" />
             <p className="text-xs leading-relaxed">{t.roomChatEmpty}</p>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, idx) => {
             const isOwn = Boolean(currentUserId && msg.userId === currentUserId);
             const accentColor =
               COSMIC_PALETTES[msg.avatarAccent]?.swatch ?? '#9b7cff';
@@ -179,6 +224,9 @@ export function RoomChatBox({
               ([, uids]) => Array.isArray(uids) && uids.length > 0,
             ) as Array<[RoomMessageReactionEmoji, string[]]>;
             const pickerVisible = pickerMsgId === msg.id;
+            const status = isOwn ? resolveDeliveryStatus(msg, otherReadAtMs) : null;
+            const isFailed = status === 'failed';
+            const showStatusText = isOwn && (idx === lastOwnIdx || isFailed);
 
             return (
               <div
@@ -192,9 +240,12 @@ export function RoomChatBox({
                       style={{ backgroundColor: accentColor }}
                     />
                   )}
-                  <span className="max-w-[140px] truncate font-medium text-slate-200">
+                  <span className="max-w-[160px] truncate font-medium text-slate-200">
                     {isOwn ? t.roomChatYou : msg.displayName}
                   </span>
+                  {!isOwn && msg.username && (
+                    <span className="text-[10px] text-slate-400">@{msg.username}</span>
+                  )}
                   {timeLabel && (
                     <span className="font-mono-tabular text-[10px] text-slate-400">
                       {timeLabel}
@@ -209,31 +260,88 @@ export function RoomChatBox({
                 >
                   <div
                     className={`break-words rounded-2xl px-3 py-1.5 text-xs leading-relaxed shadow-sm ${
-                      isOwn
-                        ? 'rounded-tr-sm border border-emerald-400/35 bg-emerald-500/25 text-emerald-50 backdrop-blur-sm'
-                        : 'rounded-tl-sm border border-white/14 bg-[#0d1428]/88 text-slate-100 backdrop-blur-sm'
+                      isFailed
+                        ? 'rounded-tr-sm border border-rose-400/50 bg-rose-950/60 text-rose-100 backdrop-blur-sm'
+                        : isOwn
+                          ? 'rounded-tr-sm border border-emerald-400/35 bg-emerald-500/25 text-emerald-50 backdrop-blur-sm'
+                          : 'rounded-tl-sm border border-white/14 bg-[#0d1428]/88 text-slate-100 backdrop-blur-sm'
                     }`}
                   >
-                    {msg.text}
+                    <span>{msg.text}</span>
+                    {isOwn && status && (
+                      <span
+                        className="ml-1.5 inline-flex align-middle items-center"
+                        title={
+                          status === 'seen'
+                            ? t.chatStatusSeen
+                            : status === 'sending'
+                              ? t.chatStatusSending
+                              : status === 'failed'
+                                ? t.chatStatusFailed
+                                : t.chatStatusSent
+                        }
+                      >
+                        {status === 'sending' ? (
+                          <Clock className="h-3 w-3 text-slate-300/75" />
+                        ) : status === 'failed' ? (
+                          <AlertCircle className="h-3 w-3 text-rose-300" />
+                        ) : status === 'seen' ? (
+                          <CheckCheck className="h-3.5 w-3.5 text-cyan-300" />
+                        ) : (
+                          <Check className="h-3 w-3 text-slate-200/80" />
+                        )}
+                      </span>
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPickerMsgId((curr) => (curr === msg.id ? null : msg.id));
-                    }}
-                    aria-label={t.roomChatReactAria}
-                    title={t.roomChatReactAria}
-                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#080d1a]/80 text-slate-400 transition-opacity hover:border-white/25 hover:text-white cursor-pointer ${
-                      pickerVisible
-                        ? 'opacity-100 text-emerald-300 border-emerald-400/40'
-                        : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
-                    }`}
-                  >
-                    <SmilePlus className="h-3.5 w-3.5" />
-                  </button>
+                  {!isFailed && status !== 'sending' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPickerMsgId((curr) => (curr === msg.id ? null : msg.id));
+                      }}
+                      aria-label={t.roomChatReactAria}
+                      title={t.roomChatReactAria}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#080d1a]/80 text-slate-400 transition-opacity hover:border-white/25 hover:text-white cursor-pointer ${
+                        pickerVisible
+                          ? 'opacity-100 text-emerald-300 border-emerald-400/40'
+                          : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                      }`}
+                    >
+                      <SmilePlus className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
+
+                {/* Delivery / Read Status Subtitle on Latest Outgoing or Failed Message */}
+                {showStatusText && status && (
+                  <div className="mt-0.5 flex items-center gap-1.5 px-1 text-[10px]">
+                    {status === 'failed' ? (
+                      <>
+                        <span className="font-medium text-rose-300">
+                          {t.chatStatusFailed}
+                        </span>
+                        {onRetryMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onRetryMessage(msg)}
+                            className="inline-flex items-center gap-0.5 font-medium text-white underline underline-offset-2 hover:text-emerald-300 cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            <span>{t.chatRetryButton}</span>
+                          </button>
+                        )}
+                      </>
+                    ) : status === 'sending' ? (
+                      <span className="text-slate-400">{t.chatStatusSending}...</span>
+                    ) : status === 'seen' ? (
+                      <span className="font-medium text-cyan-300">{t.chatStatusSeen}</span>
+                    ) : (
+                      <span className="text-slate-400">{t.chatStatusSent}</span>
+                    )}
+                  </div>
+                )}
 
                 {/* Quick Reaction Bar */}
                 {pickerVisible && (
@@ -254,7 +362,9 @@ export function RoomChatBox({
                             setPickerMsgId(null);
                           }}
                           className={`flex h-6 w-6 items-center justify-center rounded-lg text-sm transition-transform hover:scale-120 active:scale-95 cursor-pointer ${
-                            reacted ? 'bg-emerald-500/30 ring-1 ring-emerald-400/50' : 'hover:bg-white/10'
+                            reacted
+                              ? 'bg-emerald-500/30 ring-1 ring-emerald-400/50'
+                              : 'hover:bg-white/10'
                           }`}
                         >
                           {emoji}
@@ -310,20 +420,20 @@ export function RoomChatBox({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={t.roomChatPlaceholder}
-          maxLength={280}
-          className="h-9 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#070a14] px-3 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400/50 focus:outline-none"
+          maxLength={500}
+          className="h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#070a14] px-3.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400/50 focus:outline-none"
         />
         <button
           type="submit"
           disabled={sending || !draft.trim()}
           aria-label={t.roomChatSend}
           title={t.roomChatSend}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-slate-950 transition-colors hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-950 transition-colors hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
         >
           {sending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            <Send className="h-3.5 w-3.5" />
+            <Send className="h-4 w-4" />
           )}
         </button>
       </form>
